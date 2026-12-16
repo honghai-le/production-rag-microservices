@@ -1,0 +1,8 @@
+grpcio==1.80.1
+grpcio-health-checking==1.80.1
+grpcio-reflection==1.80.1
+protobuf==6.33.6
+pydantic==2.12.3
+pydantic-settings==2.10.1
+# TODO: confirm AsyncAnthropicBedrockMantle is in this release before building.
+anthropic[bedrock]==0.125.0

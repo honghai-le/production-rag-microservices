@@ -1,0 +1,74 @@
+syntax = "proto3";
+
+package rag.guardrail.v1;
+
+// Input and output safety for the other services.
+// Callers fail closed: any status other than OK counts as blocked.
+service GuardrailService {
+  // Bedrock Guardrails on the raw message (prompt attack, jailbreak, denied topics).
+  // If allowed, Presidio swaps personal data for reversible tokens.
+  rpc CheckInput(CheckInputRequest) returns (CheckInputResponse);
+
+  // Every sentence a model writes, before it is sent: Bedrock Guardrails plus a personal-data leak check.
+  rpc CheckOutput(CheckOutputRequest) returns (CheckOutputResponse);
+
+  // Puts back only the token values this user may see.
+  rpc Unmask(UnmaskRequest) returns (UnmaskResponse);
+
+  // Documents and chat attachments: hidden instructions and a personal-data report.
+  rpc ScanContent(ScanContentRequest) returns (ScanContentResponse);
+}
+
+enum Verdict {
+  VERDICT_UNSPECIFIED = 0;
+  VERDICT_ALLOWED = 1;
+  VERDICT_BLOCKED = 2;
+}
+
+message CheckInputRequest {
+  string interaction_id = 1;
+  // Raw text, 1 to 20,000 characters. Only this service reads it.
+  string text = 2;
+}
+
+message CheckInputResponse {
+  Verdict verdict = 1;
+  // For example "PROMPT_ATTACK" or "DENIED_TOPIC:investment-advice".
+  repeated string reasons = 2;
+  // Set only when the verdict is ALLOWED, e.g. "My card is <CREDIT_CARD_1>".
+  optional string masked_text = 3;
+}
+
+message CheckOutputRequest {
+  string interaction_id = 1;
+  string text = 2;
+}
+
+message CheckOutputResponse {
+  Verdict verdict = 1;
+  // Includes "PII_LEAK:<ENTITY_TYPE>" when unmasked personal data is found.
+  repeated string reasons = 2;
+}
+
+message UnmaskRequest {
+  string interaction_id = 1;
+  string text = 2;
+  // Entity types this user may see, e.g. "PERSON".
+  repeated string allowed_types = 3;
+}
+
+message UnmaskResponse {
+  string text = 1;
+}
+
+message ScanContentRequest {
+  string document_id = 1;
+  string text = 2;
+}
+
+message ScanContentResponse {
+  Verdict verdict = 1;
+  repeated string reasons = 2;
+  // Personal-data entity types found, for the reviewer's report.
+  repeated string pii_types = 3;
+}

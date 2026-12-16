@@ -1,0 +1,135 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  ms-query-translator on ECS Fargate: a gRPC server on port 50051, reached over ECS Service Connect.
+  Template only: the cluster, VPC, Service Connect namespace and ECR repository come from
+  the shared infrastructure stack.
+
+Parameters:
+  Stage:
+    Type: String
+    AllowedValues: [dev, stg, prod]
+    Default: dev
+  ClusterArn:
+    Type: String
+  ImageUri:
+    Type: String
+    Description: ECR image URI, tagged with the Git commit SHA
+  PrivateSubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+  ServiceSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: Must allow TCP 50051 from the chatbot's security group (and the internal load balancer's, if any)
+  ServiceConnectNamespace:
+    Type: String
+    Description: Cloud Map namespace shared by the serving services
+
+Mappings:
+  StageEnvironment:  # Settings.ENVIRONMENT
+    dev: { Name: development }
+    stg: { Name: staging }
+    prod: { Name: production }
+
+Resources:
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /rag/${Stage}/ms-query-translator
+      RetentionInDays: 30
+
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+  # Least privilege: only what this service calls.
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: bedrock-mantle
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # Claude through the Bedrock Mantle endpoint (AsyncAnthropicBedrockMantle).
+              - Effect: Allow
+                Action: bedrock-mantle:CreateInference
+                Resource: "*"  # TODO: scope to the model once its resource ARN format is confirmed
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub ${Stage}-ms-query-translator
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: "512"
+      Memory: "1024"
+      RuntimePlatform:
+        CpuArchitecture: ARM64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: app
+          Image: !Ref ImageUri
+          Essential: true
+          PortMappings:
+            # AppProtocol grpc: the Service Connect proxy speaks HTTP/2 and reports gRPC status codes.
+            - Name: grpc
+              ContainerPort: 50051
+              AppProtocol: grpc
+          # SIGTERM starts the server's graceful stop (GRPC_SHUTDOWN_GRACE_SECONDS); this must be longer.
+          StopTimeout: 30
+          Environment:
+            - { Name: ENVIRONMENT, Value: !FindInMap [StageEnvironment, !Ref Stage, Name] }
+            - { Name: AWS_REGION, Value: !Ref AWS::Region }
+            - { Name: GRPC_PORT, Value: "50051" }
+            - { Name: TRANSLATOR_MODEL_ID, Value: anthropic.claude-haiku-5-5 }
+            - { Name: TRANSLATOR_EFFORT, Value: low }
+            - { Name: MAX_QUERIES, Value: "3" }
+            - { Name: HISTORY_TURNS, Value: "6" }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: app
+
+  Service:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster: !Ref ClusterArn
+      LaunchType: FARGATE
+      DesiredCount: 2
+      TaskDefinition: !Ref TaskDefinition
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: !Ref PrivateSubnetIds
+          SecurityGroups: [!Ref ServiceSecurityGroupId]
+      ServiceConnectConfiguration:
+        Enabled: true
+        Namespace: !Ref ServiceConnectNamespace
+        Services:
+          # Clients dial query-translator:50051. The proxy balances per request, not per connection,
+          # so long-lived HTTP/2 connections still spread over every task.
+          - PortName: grpc
+            DiscoveryName: query-translator
+            ClientAliases:
+              - Port: 50051
+                DnsName: query-translator
+      DeploymentConfiguration:
+        DeploymentCircuitBreaker: { Enable: true, Rollback: true }
+  # TODO: Application Auto Scaling on CPU and on the proxy's request count.

@@ -1,0 +1,85 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  ms-embedder: Cohere Embed v4 on Amazon Bedrock. Template only.
+  Called through the Lambda API: by ms-chatbot (queries, boto3 invoke) and by the
+  ms-ingestion state machine (chunks, a Task state).
+
+Parameters:
+  Stage:
+    Type: String
+    AllowedValues: [dev, stg, prod]
+    Default: dev
+  DerivedBucketName:
+    Type: String
+  EmbedDimension:
+    Type: String
+    Default: "1024"
+    AllowedValues: ["256", "512", "1024", "1536"]
+
+Mappings:
+  StageEnvironment:  # Settings.ENVIRONMENT
+    dev: { Name: development }
+    stg: { Name: staging }
+    prod: { Name: production }
+
+Resources:
+  EmbedderFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ${Stage}-ms-embedder
+      # sam build --use-container: dependencies from requirements.txt, built as Linux arm64 wheels.
+      # handler.py at the service root builds the handler once per execution environment.
+      CodeUri: .
+      Handler: handler.handler
+      Runtime: python3.13
+      Architectures: [arm64]
+      MemorySize: 1024
+      Timeout: 600
+      Environment:
+        Variables:
+          ENVIRONMENT: !FindInMap [StageEnvironment, !Ref Stage, Name]
+          EMBED_MODEL_ID: cohere.embed-v4:0
+          EMBED_DIMENSION: !Ref EmbedDimension
+          BATCH_SIZE: "48"
+          MAX_RETRIES: "5"
+          MAX_QUERY_TEXTS: "8"  # a query call from ms-chatbot carries at most this many texts
+          CACHE_TABLE: !Ref EmbeddingCache
+          LOG_LEVEL: INFO
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref DerivedBucketName
+        - DynamoDBCrudPolicy:
+            TableName: !Ref EmbeddingCache
+        - Statement:
+            - Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource: !Sub arn:aws:bedrock:${AWS::Region}::foundation-model/cohere.embed-v4:0
+
+  # Query embeddings are on the chat path: keep a few instances warm.
+  # TODO: provisioned concurrency on an alias, sized from traffic.
+
+  EmbeddingCache:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub rag-${Stage}-embedding-cache
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: cache_key, AttributeType: S }
+      KeySchema:
+        - { AttributeName: cache_key, KeyType: HASH }
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  EmbedderLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${EmbedderFunction}
+      RetentionInDays: 30
+
+Outputs:
+  EmbedderFunctionArn:
+    Value: !GetAtt EmbedderFunction.Arn

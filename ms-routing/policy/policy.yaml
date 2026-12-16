@@ -1,0 +1,30 @@
+# Routing policy. Checked in this order; the first match wins.
+# Change it through a pull request: every change runs the golden set and the refusal tests.
+version: "2026-12-16.1"
+
+# 1. Emergency stop: labels or topics switched off by the service owner, without a deploy.
+emergency_stop:
+  labels: []
+  keywords: []
+  notice: "This topic is not available right now. Would you like to talk to a person?"
+
+# 2. Mandatory handoff: always goes to a person. A model cannot remove a case from here.
+mandatory_handoff:
+  labels: [needs_human]
+  keywords: ["complaint", "lawyer", "legal action", "speak to a person"]
+
+# 3. Approved fixed answers: reviewed text, sent as is, no model call.
+fixed_answers:
+  - id: support-hours
+    match: ["support hours", "when are you open", "opening hours"]
+    answer: "Our support team is available Monday to Friday, 9:00 to 18:00."
+    audiences: [staff, customer]
+    valid_until: "2027-12-31"
+
+# 4 and 5. Fallback and RAG, by label. An unknown label goes to clarify.
+label_scenarios:
+  knowledge_question: rag
+  about_attachment: rag
+  chitchat: chitchat
+  out_of_scope: refuse
+  unclear: clarify

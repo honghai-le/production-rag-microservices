@@ -1,0 +1,344 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  ms-ingestion: upload API, malware-scan handling, ingestion state machine, document state, review.
+  Template only. DocumentDB, OpenSearch and the VPC come from a shared infrastructure stack.
+
+Parameters:
+  Stage:
+    Type: String
+    AllowedValues: [dev, stg, prod]
+    Default: dev
+  ParserFunctionArn: { Type: String }
+  OcrFunctionArn: { Type: String }
+  ChunkingFunctionArn: { Type: String }
+  EmbedderFunctionArn: { Type: String }
+  GuardrailTarget:
+    Type: String
+    Description: >
+      host:443 of the internal load balancer's HTTPS listener that forwards ScanContent to ms-guardrail
+      over gRPC (Lambda cannot resolve ECS Service Connect names).
+  OpenSearchDomainArn: { Type: String }
+  OpenSearchHost:
+    Type: String
+    Description: OpenSearch domain endpoint, without https://
+  MongoUriSecretArn:
+    Type: String
+    Description: Secrets Manager secret of DocumentDB, a JSON object whose "uri" field is the connection string
+  JwtIssuer: { Type: String }
+  JwtAudience: { Type: String }
+  AdminUiOrigin:
+    Type: String
+    Description: Origin of the admin web app, allowed by the API's CORS and the landing bucket's CORS
+  PrivateSubnetIds: { Type: "List<AWS::EC2::Subnet::Id>" }
+  LambdaSecurityGroupId: { Type: "AWS::EC2::SecurityGroup::Id" }
+
+Mappings:
+  StageEnvironment:  # Settings.ENVIRONMENT
+    dev: { Name: development }
+    stg: { Name: staging }
+    prod: { Name: production }
+
+# One package for every function of this service: ./build.sh assembles build/ (dependencies, handler.py,
+# api_handler.py, src/ and the gRPC client code generated from ../protos).
+# The functions run in the VPC (DocumentDB, OpenSearch, the internal load balancer), so S3, Secrets
+# Manager, EventBridge and Step Functions need VPC endpoints or a NAT gateway.
+Globals:
+  Function:
+    CodeUri: build/
+    Runtime: python3.13
+    Architectures: [arm64]
+    MemorySize: 512
+    Timeout: 60
+    VpcConfig:
+      SubnetIds: !Ref PrivateSubnetIds
+      SecurityGroupIds: [!Ref LambdaSecurityGroupId]
+    Environment:
+      Variables:
+        ENVIRONMENT: !FindInMap [StageEnvironment, !Ref Stage, Name]
+        LANDING_BUCKET: !Ref LandingBucket
+        QUARANTINE_BUCKET: !Ref QuarantineBucket
+        RAW_BUCKET: !Ref RawBucket
+        DERIVED_BUCKET: !Ref DerivedBucket
+        MONGO_URI_SECRET_ID: !Ref MongoUriSecretArn
+        OPENSEARCH_HOST: !Ref OpenSearchHost
+        OPENSEARCH_WRITE_ALIAS: knowledge-write
+        GUARDRAIL_TARGET: !Ref GuardrailTarget
+        EVENT_BUS_NAME: !Ref EventBus
+        LOG_LEVEL: INFO
+
+Resources:
+  # ---------- Storage ----------
+  LandingBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub rag-${Stage}-landing-${AWS::AccountId}
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      BucketEncryption:
+        ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: aws:kms } }]
+      LifecycleConfiguration:
+        Rules: [{ Id: expire-landing, Status: Enabled, ExpirationInDays: 7 }]
+      CorsConfiguration:
+        # The browser POSTs the file as a form, to the presigned POST the API returned.
+        CorsRules: [{ AllowedMethods: [POST], AllowedOrigins: [!Ref AdminUiOrigin], AllowedHeaders: ["*"], MaxAge: 3000 }]
+
+  QuarantineBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub rag-${Stage}-quarantine-${AWS::AccountId}
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      BucketEncryption:
+        ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: aws:kms } }]
+      # TODO: bucket policy that denies GetObject to everyone except the security team role.
+
+  RawBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub rag-${Stage}-raw-${AWS::AccountId}
+      VersioningConfiguration: { Status: Enabled }
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      BucketEncryption:
+        ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: aws:kms } }]
+
+  DerivedBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub rag-${Stage}-derived-${AWS::AccountId}
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      BucketEncryption:
+        ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: aws:kms } }]
+
+  # ---------- Malware scan ----------
+  MalwareProtectionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: malware-protection-plan.guardduty.amazonaws.com }
+            Action: sts:AssumeRole
+      # TODO: copy the role policy from the GuardDuty Malware Protection for S3 docs
+      # (EventBridge managed rule, s3:GetObject / PutObjectTagging on the landing bucket, kms:Decrypt).
+
+  MalwareProtectionPlan:
+    Type: AWS::GuardDuty::MalwareProtectionPlan
+    Properties:
+      Role: !GetAtt MalwareProtectionRole.Arn
+      ProtectedResource:
+        S3Bucket:
+          BucketName: !Ref LandingBucket
+      Actions:
+        Tagging:
+          Status: ENABLED
+
+  # ---------- Events ----------
+  EventBus:
+    Type: AWS::Events::EventBus
+    Properties:
+      Name: !Sub rag-${Stage}
+
+  # ---------- Upload and review API ----------
+  # REST for the admin web app. No StageName: the $default stage keeps stage names out of the path,
+  # so /api/v1/... reaches FastAPI unchanged. The JWT authorizer verifies the token; the app checks
+  # the tenant and role claims it passes on (src/presenters/apis/dependencies/auth.py).
+  IngestionApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      Auth:
+        DefaultAuthorizer: Jwt
+        Authorizers:
+          Jwt:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Ref JwtIssuer
+              audience: [!Ref JwtAudience]
+      # API Gateway answers preflight requests before the authorizer runs, so the app has no CORS middleware.
+      CorsConfiguration:
+        AllowOrigins: [!Ref AdminUiOrigin]
+        AllowMethods: [GET, POST, DELETE]
+        AllowHeaders: [authorization, content-type, x-request-id]
+        ExposeHeaders: [x-request-id]
+        MaxAge: 600
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ${Stage}-ms-ingestion-api
+      Handler: api_handler.handler  # FastAPI through Mangum
+      Environment:
+        Variables:
+          UPLOAD_URL_TTL_SECONDS: "900"
+          MAX_UPLOAD_MB: "100"
+      Policies:
+        - S3WritePolicy: { BucketName: !Ref LandingBucket }
+        - AWSSecretsManagerGetSecretValuePolicy: { SecretArn: !Ref MongoUriSecretArn }
+        - EventBridgePutEventsPolicy: { EventBusName: !Ref EventBus }
+        - Statement:
+            - Effect: Allow
+              Action: [es:ESHttpPost, es:ESHttpPut, es:ESHttpGet]
+              Resource: !Sub ${OpenSearchDomainArn}/*
+      Events:
+        Health: { Type: HttpApi, Properties: { ApiId: !Ref IngestionApi, Method: GET, Path: /health, Auth: { Authorizer: NONE } } }
+        CreateUpload: { Type: HttpApi, Properties: { ApiId: !Ref IngestionApi, Method: POST, Path: /api/v1/uploads } }
+        GetDocument: { Type: HttpApi, Properties: { ApiId: !Ref IngestionApi, Method: GET, Path: "/api/v1/documents/{document_id}" } }
+        Approve: { Type: HttpApi, Properties: { ApiId: !Ref IngestionApi, Method: POST, Path: "/api/v1/documents/{document_id}/versions/{version}/approve" } }
+        Reject: { Type: HttpApi, Properties: { ApiId: !Ref IngestionApi, Method: POST, Path: "/api/v1/documents/{document_id}/versions/{version}/reject" } }
+        Delete: { Type: HttpApi, Properties: { ApiId: !Ref IngestionApi, Method: DELETE, Path: "/api/v1/documents/{document_id}" } }
+
+  ScanResultFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ${Stage}-ms-ingestion-scan-result
+      Handler: handler.scan_result
+      Timeout: 300
+      MemorySize: 1024
+      Environment:
+        Variables:
+          STATE_MACHINE_ARN: !Ref IngestionStateMachine
+      Policies:
+        - S3CrudPolicy: { BucketName: !Ref LandingBucket }
+        - S3CrudPolicy: { BucketName: !Ref QuarantineBucket }
+        - S3CrudPolicy: { BucketName: !Ref RawBucket }
+        - AWSSecretsManagerGetSecretValuePolicy: { SecretArn: !Ref MongoUriSecretArn }
+        - StepFunctionsExecutionPolicy: { StateMachineName: !GetAtt IngestionStateMachine.Name }
+      Events:
+        ScanResult:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source: [aws.guardduty]
+              detail-type: [GuardDuty Malware Protection Object Scan Result]
+              detail:
+                s3ObjectDetails:
+                  bucketName: [!Ref LandingBucket]
+
+  # ---------- Workflow steps owned by this service ----------
+  RegisterVersionFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ${Stage}-ms-ingestion-register-version
+      Handler: handler.register_version
+      Policies:
+        - AWSSecretsManagerGetSecretValuePolicy: { SecretArn: !Ref MongoUriSecretArn }
+
+  NormalizeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ${Stage}-ms-ingestion-normalize
+      Handler: handler.normalize
+      MemorySize: 1024
+      Timeout: 300
+      Policies:
+        - S3CrudPolicy: { BucketName: !Ref DerivedBucket }
+
+  CheckContentFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ${Stage}-ms-ingestion-check-content
+      Handler: handler.check_content
+      Timeout: 300  # pieces are scanned one by one, each with GUARDRAIL_TIMEOUT_SECONDS
+      Policies:
+        - S3ReadPolicy: { BucketName: !Ref DerivedBucket }
+
+  IndexChunksFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ${Stage}-ms-ingestion-index-chunks
+      Handler: handler.index_chunks
+      MemorySize: 1024
+      Timeout: 300
+      Policies:
+        - S3ReadPolicy: { BucketName: !Ref DerivedBucket }
+        - Statement:
+            - Effect: Allow
+              Action: [es:ESHttpPost, es:ESHttpPut]
+              Resource: !Sub ${OpenSearchDomainArn}/*
+
+  MarkStagingFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ${Stage}-ms-ingestion-mark-staging
+      Handler: handler.mark_staging
+      Policies:
+        - AWSSecretsManagerGetSecretValuePolicy: { SecretArn: !Ref MongoUriSecretArn }
+        - EventBridgePutEventsPolicy: { EventBusName: !Ref EventBus }
+
+  MarkFailedFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ${Stage}-ms-ingestion-mark-failed
+      Handler: handler.mark_failed
+      Policies:
+        - AWSSecretsManagerGetSecretValuePolicy: { SecretArn: !Ref MongoUriSecretArn }
+        - EventBridgePutEventsPolicy: { EventBusName: !Ref EventBus }
+
+  # ---------- State machine ----------
+  IngestionStateMachineLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/vendedlogs/states/rag-${Stage}-ingestion
+      RetentionInDays: 90
+
+  IngestionStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub rag-${Stage}-ingestion
+      Type: STANDARD
+      DefinitionUri: statemachine/ingestion.asl.json
+      DefinitionSubstitutions:
+        RegisterVersionFunctionArn: !GetAtt RegisterVersionFunction.Arn
+        ParserFunctionArn: !Ref ParserFunctionArn
+        OcrFunctionArn: !Ref OcrFunctionArn
+        NormalizeFunctionArn: !GetAtt NormalizeFunction.Arn
+        CheckContentFunctionArn: !GetAtt CheckContentFunction.Arn
+        ChunkingFunctionArn: !Ref ChunkingFunctionArn
+        EmbedderFunctionArn: !Ref EmbedderFunctionArn
+        IndexChunksFunctionArn: !GetAtt IndexChunksFunction.Arn
+        MarkStagingFunctionArn: !GetAtt MarkStagingFunction.Arn
+        MarkFailedFunctionArn: !GetAtt MarkFailedFunction.Arn
+      Tracing: { Enabled: true }
+      Logging:
+        Level: ERROR
+        IncludeExecutionData: false
+        Destinations:
+          - CloudWatchLogsLogGroup: { LogGroupArn: !GetAtt IngestionStateMachineLogs.Arn }
+      Policies:
+        - LambdaInvokePolicy: { FunctionName: !Ref RegisterVersionFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref NormalizeFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref CheckContentFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref IndexChunksFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref MarkStagingFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref MarkFailedFunction }
+        - Statement:
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: [!Ref ParserFunctionArn, !Ref OcrFunctionArn, !Ref ChunkingFunctionArn, !Ref EmbedderFunctionArn]
+        - CloudWatchLogsFullAccess  # TODO: narrow to the log delivery actions Step Functions needs
+
+  WorkflowFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub rag-${Stage}-ingestion-failed
+      Namespace: AWS/States
+      MetricName: ExecutionsFailed
+      Dimensions: [{ Name: StateMachineArn, Value: !Ref IngestionStateMachine }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      # TODO: AlarmActions -> the operations SNS topic.
+
+Outputs:
+  ApiUrl:
+    Value: !Sub https://${IngestionApi}.execute-api.${AWS::Region}.amazonaws.com
+  DerivedBucketName:
+    Value: !Ref DerivedBucket
+  RawBucketName:
+    Value: !Ref RawBucket
+  StateMachineArn:
+    Value: !Ref IngestionStateMachine
+  EventBusName:
+    Value: !Ref EventBus

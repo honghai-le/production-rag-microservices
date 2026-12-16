@@ -1,0 +1,55 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  ms-chunking: canonical documents to chunks. Template only.
+  Invoked by the ms-ingestion state machine; the bucket comes from the ingestion stack.
+
+Parameters:
+  Stage:
+    Type: String
+    AllowedValues: [dev, stg, prod]
+    Default: dev
+  DerivedBucketName:
+    Type: String
+
+Mappings:
+  StageEnvironment:  # Settings.ENVIRONMENT
+    dev: { Name: development }
+    stg: { Name: staging }
+    prod: { Name: production }
+
+Resources:
+  ChunkingFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ${Stage}-ms-chunking
+      # sam build --use-container: dependencies from requirements.txt, built as Linux arm64 wheels.
+      # handler.py at the service root builds the handler once per execution environment.
+      CodeUri: .
+      Handler: handler.handler
+      Runtime: python3.13
+      Architectures: [arm64]
+      MemorySize: 1024
+      Timeout: 300
+      Environment:
+        Variables:
+          ENVIRONMENT: !FindInMap [StageEnvironment, !Ref Stage, Name]
+          TARGET_TOKENS: "512"
+          OVERLAP_TOKENS: "64"
+          MIN_TOKENS: "40"
+          PARENT_CHILD: "false"
+          STRATEGY_VERSION: chunking-2026-12-16.1
+          LOG_LEVEL: INFO
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref DerivedBucketName
+
+  ChunkingLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${ChunkingFunction}
+      RetentionInDays: 30
+
+Outputs:
+  ChunkingFunctionArn:
+    Value: !GetAtt ChunkingFunction.Arn

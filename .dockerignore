@@ -1,0 +1,13 @@
+# Images are built from the repository root (the .proto contracts are shared).
+.git
+.idea
+docs
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/tests
+**/generated
+**/.env
+**/.env.*
+!**/.env.example
