@@ -1,0 +1,49 @@
+syntax = "proto3";
+
+package rag.query_translator.v1;
+
+// Turns one (masked) user message into a short list of simple, labelled queries.
+service QueryTranslatorService {
+  rpc Translate(TranslateRequest) returns (TranslateResponse);
+}
+
+enum QueryLabel {
+  QUERY_LABEL_UNSPECIFIED = 0;
+  QUERY_LABEL_KNOWLEDGE_QUESTION = 1;
+  QUERY_LABEL_ABOUT_ATTACHMENT = 2;
+  QUERY_LABEL_CHITCHAT = 3;
+  QUERY_LABEL_OUT_OF_SCOPE = 4;
+  QUERY_LABEL_UNCLEAR = 5;
+  QUERY_LABEL_NEEDS_HUMAN = 6;
+}
+
+message Turn {
+  // "user" or "assistant".
+  string role = 1;
+  // Masked text.
+  string content = 2;
+}
+
+message TranslateRequest {
+  string interaction_id = 1;
+  // Masked message, 1 to 8,000 characters.
+  string message = 2;
+  // Recent turns, oldest first.
+  repeated Turn history = 3;
+  bool has_attachments = 4;
+}
+
+message SimpleQuery {
+  string query = 1;
+  QueryLabel label = 2;
+  // BCP 47 tag, e.g. "en".
+  optional string language = 3;
+}
+
+message TranslateResponse {
+  repeated SimpleQuery queries = 1;
+  string model = 2;
+  // True when the model failed and the message came back as one UNCLEAR query.
+  bool fallback_used = 3;
+  string prompt_version = 4;
+}

@@ -1,0 +1,75 @@
+syntax = "proto3";
+
+package rag.validator.v1;
+
+// Answer checks while serving, and feedback for the review queue.
+service ValidatorService {
+  // Deterministic, on every sentence: citations point to given passages, figures appear in them.
+  rpc CheckSentence(CheckSentenceRequest) returns (CheckSentenceResponse);
+
+  // Judge model over the whole answer. A judge failure returns supported = false, not an error.
+  rpc CheckAnswer(CheckAnswerRequest) returns (CheckAnswerResponse);
+
+  // Thumbs up or down from the user; thumbs down goes to the review queue.
+  rpc SubmitFeedback(SubmitFeedbackRequest) returns (SubmitFeedbackResponse);
+}
+
+message Passage {
+  // "S1", "S2", ... as numbered in the answer prompt.
+  string id = 1;
+  string text = 2;
+}
+
+// Passages are sent again with every sentence: a few kilobytes on one HTTP/2 connection.
+// If that grows, a bidirectional stream per answer (passages once, then sentences) avoids it.
+message CheckSentenceRequest {
+  string sentence = 1;
+  repeated Passage passages = 2;
+}
+
+message CheckSentenceResponse {
+  bool ok = 1;
+  // For example "unknown_citation:S9" or "figure_not_in_source:42%".
+  repeated string problems = 2;
+}
+
+enum SentenceVerdict {
+  SENTENCE_VERDICT_UNSPECIFIED = 0;
+  SENTENCE_VERDICT_SUPPORTED = 1;
+  SENTENCE_VERDICT_PARTIALLY_SUPPORTED = 2;
+  SENTENCE_VERDICT_NOT_SUPPORTED = 3;
+  // A greeting or a transition: nothing to support.
+  SENTENCE_VERDICT_NO_CLAIM = 4;
+}
+
+message SentenceJudgement {
+  int32 index = 1;
+  SentenceVerdict verdict = 2;
+  repeated string passage_ids = 3;
+}
+
+message CheckAnswerRequest {
+  string interaction_id = 1;
+  string answer = 2;
+  repeated Passage passages = 3;
+}
+
+message CheckAnswerResponse {
+  bool supported = 1;
+  repeated SentenceJudgement sentences = 2;
+  string judge_model = 3;
+}
+
+enum Rating {
+  RATING_UNSPECIFIED = 0;
+  RATING_UP = 1;
+  RATING_DOWN = 2;
+}
+
+message SubmitFeedbackRequest {
+  string interaction_id = 1;
+  Rating rating = 2;
+  optional string comment = 3;
+}
+
+message SubmitFeedbackResponse {}

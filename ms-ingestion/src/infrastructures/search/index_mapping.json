@@ -1,0 +1,45 @@
+{
+  "settings": {
+    "index": {
+      "knn": true,
+      "number_of_shards": 2,
+      "number_of_replicas": 1
+    }
+  },
+  "mappings": {
+    "dynamic": "strict",
+    "properties": {
+      "chunk_id": {"type": "keyword"},
+      "document_id": {"type": "keyword"},
+      "document_version": {"type": "keyword"},
+      "chunk_index": {"type": "integer"},
+      "content_type": {"type": "keyword"},
+      "title": {"type": "text", "fields": {"raw": {"type": "keyword"}}},
+      "context_header": {"type": "text"},
+      "section_path": {"type": "keyword"},
+      "text": {"type": "text"},
+      "page": {"type": "integer"},
+      "page_end": {"type": "integer"},
+      "source_uri": {"type": "keyword", "index": false},
+      "image_uri": {"type": "keyword", "index": false},
+      "tenant": {"type": "keyword"},
+      "access_groups": {"type": "keyword"},
+      "status": {"type": "keyword"},
+      "language": {"type": "keyword"},
+      "valid_from": {"type": "date"},
+      "valid_to": {"type": "date"},
+      "strategy_version": {"type": "keyword"},
+      "embedding_model": {"type": "keyword"},
+      "embedding": {
+        "type": "knn_vector",
+        "dimension": 1024,
+        "method": {
+          "name": "hnsw",
+          "engine": "lucene",
+          "space_type": "cosinesimil",
+          "parameters": {"m": 16, "ef_construction": 128}
+        }
+      }
+    }
+  }
+}

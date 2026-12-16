@@ -1,0 +1,9 @@
+pydantic==2.12.3
+pydantic-settings==2.10.1
+# The Lambda runtime has boto3 too; pin it so Textract and Bedrock APIs do not change underneath.
+boto3==1.42.97
+# TODO: confirm AnthropicBedrockMantle is in this release before building.
+anthropic[bedrock]==0.125.0
+# PDF page rendering (wheels for Lambda, no system packages)
+pypdfium2==5.15.2
+pillow==11.3.0

@@ -1,0 +1,186 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  ms-guardrail on ECS Fargate: a gRPC server on port 50051, reached over ECS Service Connect.
+  Template only: the cluster, VPC, Service Connect namespace and ECR repository come from
+  the shared infrastructure stack.
+
+Parameters:
+  Stage:
+    Type: String
+    AllowedValues: [dev, stg, prod]
+    Default: dev
+  ClusterArn:
+    Type: String
+  ImageUri:
+    Type: String
+    Description: ECR image URI, tagged with the Git commit SHA
+  PrivateSubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+  ServiceSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: Must allow TCP 50051 from the chatbot's security group (and the internal load balancer's, if any)
+  ServiceConnectNamespace:
+    Type: String
+    Description: Cloud Map namespace shared by the serving services
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  InternalHttpsListenerArn:
+    Type: String
+    Description: >
+      HTTPS listener of the internal load balancer. ms-ingestion runs on Lambda, where Service
+      Connect names do not resolve, so it reaches ScanContent through this listener.
+
+Mappings:
+  StageEnvironment:  # Settings.ENVIRONMENT
+    dev: { Name: development }
+    stg: { Name: staging }
+    prod: { Name: production }
+
+Resources:
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /rag/${Stage}/ms-guardrail
+      RetentionInDays: 30
+
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+  # Least privilege: only what this service calls.
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: bedrock-guardrails
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: bedrock:ApplyGuardrail
+                Resource: !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:guardrail/*  # TODO: the guardrail ARN
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:rag/${Stage}/guardrail/*
+
+  # gRPC through the internal ALB, for Lambda callers. The listener must be HTTPS (ALB serves gRPC
+  # only on HTTPS listeners); the hop to the task is HTTP/2 because of ProtocolVersion GRPC.
+  InternalTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref VpcId
+      TargetType: ip
+      Protocol: HTTP
+      ProtocolVersion: GRPC
+      Port: 50051
+      HealthCheckProtocol: HTTP
+      HealthCheckPath: /grpc.health.v1.Health/Check
+      Matcher: { GrpcCode: "0" }  # SERVING
+      TargetGroupAttributes:
+        - { Key: deregistration_delay.timeout_seconds, Value: "30" }
+
+  # Only ScanContent is reachable through the load balancer; CheckInput and CheckOutput stay
+  # on Service Connect, for the chatbot.
+  InternalListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref InternalHttpsListenerArn
+      Priority: 10
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values: [/rag.guardrail.v1.GuardrailService/ScanContent]
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref InternalTargetGroup
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub ${Stage}-ms-guardrail
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: "1024"
+      Memory: "4096"
+      RuntimePlatform:
+        CpuArchitecture: ARM64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: app
+          Image: !Ref ImageUri
+          Essential: true
+          PortMappings:
+            # AppProtocol grpc: the Service Connect proxy speaks HTTP/2 and reports gRPC status codes.
+            - Name: grpc
+              ContainerPort: 50051
+              AppProtocol: grpc
+          # SIGTERM starts the server's graceful stop (GRPC_SHUTDOWN_GRACE_SECONDS); this must be longer.
+          StopTimeout: 30
+          Environment:
+            - { Name: ENVIRONMENT, Value: !FindInMap [StageEnvironment, !Ref Stage, Name] }
+            - { Name: AWS_REGION, Value: !Ref AWS::Region }
+            - { Name: GRPC_PORT, Value: "50051" }
+            - { Name: GUARDRAIL_ID, Value: replace-me }
+            - { Name: GUARDRAIL_VERSION, Value: "1" }
+            - { Name: PII_LANGUAGE, Value: en }
+            - { Name: GRPC_MAX_MESSAGE_BYTES, Value: "8388608" }  # ScanContent pieces from ms-ingestion
+            - { Name: VAULT_MONGO_URI_SECRET_ID, Value: !Sub "rag/${Stage}/guardrail/vault" }
+            - { Name: VAULT_TTL_SECONDS, Value: "7200" }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: app
+
+  Service:
+    Type: AWS::ECS::Service
+    DependsOn: InternalListenerRule  # the target group must be attached to a listener first
+    Properties:
+      Cluster: !Ref ClusterArn
+      LaunchType: FARGATE
+      DesiredCount: 2
+      TaskDefinition: !Ref TaskDefinition
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: !Ref PrivateSubnetIds
+          SecurityGroups: [!Ref ServiceSecurityGroupId]
+      LoadBalancers:
+        - ContainerName: app
+          ContainerPort: 50051
+          TargetGroupArn: !Ref InternalTargetGroup
+      ServiceConnectConfiguration:
+        Enabled: true
+        Namespace: !Ref ServiceConnectNamespace
+        Services:
+          # Clients dial guardrail:50051. The proxy balances per request, not per connection,
+          # so long-lived HTTP/2 connections still spread over every task.
+          - PortName: grpc
+            DiscoveryName: guardrail
+            ClientAliases:
+              - Port: 50051
+                DnsName: guardrail
+      DeploymentConfiguration:
+        DeploymentCircuitBreaker: { Enable: true, Rollback: true }
+  # TODO: Application Auto Scaling on CPU and on the proxy's request count.
+
+Outputs:
+  InternalTargetGroupArn:
+    Value: !Ref InternalTargetGroup

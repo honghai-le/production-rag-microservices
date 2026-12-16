@@ -1,0 +1,40 @@
+# syntax=docker/dockerfile:1
+# Build from the repository root, because the .proto contracts are shared:
+#   docker build --platform linux/arm64 -f ms-guardrail/Dockerfile -t ms-guardrail .
+
+# Stage 1: generate the gRPC code from protos/ (nothing generated is committed).
+FROM public.ecr.aws/docker/library/python:3.13-slim AS protos
+RUN pip install --no-cache-dir grpcio-tools==1.80.1
+COPY protos/ /protos/
+RUN mkdir /generated && python -m grpc_tools.protoc -I /protos \
+      --python_out=/generated --grpc_python_out=/generated --pyi_out=/generated \
+      /protos/rag/guardrail/v1/guardrail.proto
+
+FROM public.ecr.aws/docker/library/python:3.13-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app:/app/generated
+
+RUN addgroup --system --gid 1001 app && \
+    adduser --system --uid 1001 --ingroup app --home /home/app app
+
+WORKDIR /app
+COPY ms-guardrail/requirements.txt ./requirements.txt
+
+RUN pip install --no-cache-dir --timeout=200 -r requirements.txt
+
+# Presidio's default NLP engine loads this spaCy model. Download it at build time, never at startup.
+RUN python -m spacy download en_core_web_lg
+
+COPY --from=protos /generated/ ./generated/
+COPY ms-guardrail/server.py ./server.py
+COPY ms-guardrail/src/ ./src/
+RUN chown -R app:app /app
+
+USER app
+EXPOSE 50051
+HEALTHCHECK --interval=30s --timeout=3s --retries=3 \
+  CMD ["python", "-m", "src.presenters.grpc.healthcheck"]
+
+CMD ["python", "server.py"]

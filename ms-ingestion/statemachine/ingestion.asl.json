@@ -1,0 +1,479 @@
+{
+  "Comment": "ms-ingestion: one document version, from the raw bucket to staging chunks in the knowledge index. Large data stays in S3; states pass only locations and counts. Errors are matched by the Python exception class name: the Retry lists hold the ones that are safe to retry (DependencyUnavailableError, VisionModelError, EmbeddingModelError); anything else, ContentRejectedError included, goes to MarkFailed.",
+  "StartAt": "RegisterVersion",
+  "States": {
+    "RegisterVersion": {
+      "Type": "Task",
+      "Resource": "${RegisterVersionFunctionArn}",
+      "Comment": "Version record, duplicate check, reader choice, S3 paths",
+      "ResultPath": "$",
+      "TimeoutSeconds": 60,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "States.Timeout",
+            "VisionModelError",
+            "EmbeddingModelError",
+            "DependencyUnavailableError"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 4,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "IsDuplicate"
+    },
+    "IsDuplicate": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.duplicate",
+          "BooleanEquals": true,
+          "Next": "Duplicate"
+        }
+      ],
+      "Default": "ChooseReader"
+    },
+    "Duplicate": {
+      "Type": "Succeed",
+      "Comment": "The same content was already ingested for this tenant"
+    },
+    "ChooseReader": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.reader",
+          "StringEquals": "ocr",
+          "Next": "Ocr"
+        }
+      ],
+      "Default": "Parse"
+    },
+    "Parse": {
+      "Type": "Task",
+      "Resource": "${ParserFunctionArn}",
+      "Parameters": {
+        "document_id.$": "$.document_id",
+        "document_version.$": "$.version",
+        "source": {
+          "bucket.$": "$.buckets.raw",
+          "key.$": "$.paths.raw",
+          "filename.$": "$.filename"
+        },
+        "metadata.$": "$.metadata",
+        "output": {
+          "bucket.$": "$.buckets.derived",
+          "key.$": "$.paths.parsed"
+        }
+      },
+      "ResultPath": "$.parsed",
+      "TimeoutSeconds": 900,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "States.Timeout",
+            "VisionModelError",
+            "EmbeddingModelError",
+            "DependencyUnavailableError"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 4,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "NeedsOcr"
+    },
+    "NeedsOcr": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.parsed.pages_for_ocr[0]",
+          "IsPresent": true,
+          "Next": "OcrPages"
+        }
+      ],
+      "Default": "Normalize"
+    },
+    "OcrPages": {
+      "Type": "Task",
+      "Resource": "${OcrFunctionArn}",
+      "Comment": "Only the pages the parser could not read",
+      "Parameters": {
+        "document_id.$": "$.document_id",
+        "document_version.$": "$.version",
+        "source": {
+          "bucket.$": "$.buckets.raw",
+          "key.$": "$.paths.raw"
+        },
+        "pages.$": "$.parsed.pages_for_ocr",
+        "output": {
+          "bucket.$": "$.buckets.derived",
+          "key.$": "$.paths.ocr"
+        }
+      },
+      "ResultPath": "$.ocr",
+      "TimeoutSeconds": 900,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "States.Timeout",
+            "VisionModelError",
+            "EmbeddingModelError",
+            "DependencyUnavailableError"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 4,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "Normalize"
+    },
+    "Ocr": {
+      "Type": "Task",
+      "Resource": "${OcrFunctionArn}",
+      "Comment": "Images: the whole file",
+      "Parameters": {
+        "document_id.$": "$.document_id",
+        "document_version.$": "$.version",
+        "source": {
+          "bucket.$": "$.buckets.raw",
+          "key.$": "$.paths.raw"
+        },
+        "output": {
+          "bucket.$": "$.buckets.derived",
+          "key.$": "$.paths.ocr"
+        }
+      },
+      "ResultPath": "$.ocr",
+      "TimeoutSeconds": 900,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "States.Timeout",
+            "VisionModelError",
+            "EmbeddingModelError",
+            "DependencyUnavailableError"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 4,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "Normalize"
+    },
+    "Normalize": {
+      "Type": "Task",
+      "Resource": "${NormalizeFunctionArn}",
+      "Comment": "Parser and OCR output merged into one canonical document",
+      "ResultPath": "$.normalized",
+      "TimeoutSeconds": 300,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "States.Timeout",
+            "VisionModelError",
+            "EmbeddingModelError",
+            "DependencyUnavailableError"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 4,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "CheckContent"
+    },
+    "CheckContent": {
+      "Type": "Task",
+      "Resource": "${CheckContentFunctionArn}",
+      "Comment": "ms-guardrail content scan; ContentRejectedError is caught, not retried",
+      "ResultPath": "$.check",
+      "TimeoutSeconds": 300,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "States.Timeout",
+            "VisionModelError",
+            "EmbeddingModelError",
+            "DependencyUnavailableError"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 4,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "Chunk"
+    },
+    "Chunk": {
+      "Type": "Task",
+      "Resource": "${ChunkingFunctionArn}",
+      "Parameters": {
+        "document": {
+          "bucket.$": "$.buckets.derived",
+          "key.$": "$.paths.canonical"
+        },
+        "output": {
+          "bucket.$": "$.buckets.derived",
+          "key.$": "$.paths.chunks"
+        }
+      },
+      "ResultPath": "$.chunked",
+      "TimeoutSeconds": 300,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "States.Timeout",
+            "VisionModelError",
+            "EmbeddingModelError",
+            "DependencyUnavailableError"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 4,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "Embed"
+    },
+    "Embed": {
+      "Type": "Task",
+      "Resource": "${EmbedderFunctionArn}",
+      "Parameters": {
+        "input_type": "search_document",
+        "chunks": {
+          "bucket.$": "$.buckets.derived",
+          "key.$": "$.paths.chunks"
+        },
+        "output": {
+          "bucket.$": "$.buckets.derived",
+          "key.$": "$.paths.embeddings"
+        }
+      },
+      "ResultPath": "$.embedded",
+      "TimeoutSeconds": 600,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "States.Timeout",
+            "VisionModelError",
+            "EmbeddingModelError",
+            "DependencyUnavailableError"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 4,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "Index"
+    },
+    "Index": {
+      "Type": "Task",
+      "Resource": "${IndexChunksFunctionArn}",
+      "Comment": "Chunks with vectors, written with status staging",
+      "ResultPath": "$.indexed",
+      "TimeoutSeconds": 300,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "States.Timeout",
+            "VisionModelError",
+            "EmbeddingModelError",
+            "DependencyUnavailableError"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 4,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "Next": "MarkStaging"
+    },
+    "MarkStaging": {
+      "Type": "Task",
+      "Resource": "${MarkStagingFunctionArn}",
+      "ResultPath": "$.staging",
+      "TimeoutSeconds": 60,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "States.Timeout",
+            "VisionModelError",
+            "EmbeddingModelError",
+            "DependencyUnavailableError"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 4,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "MarkFailed"
+        }
+      ],
+      "End": true
+    },
+    "MarkFailed": {
+      "Type": "Task",
+      "Resource": "${MarkFailedFunctionArn}",
+      "ResultPath": "$.failed",
+      "TimeoutSeconds": 60,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "States.Timeout",
+            "VisionModelError",
+            "EmbeddingModelError",
+            "DependencyUnavailableError"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 4,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Next": "Failed"
+    },
+    "Failed": {
+      "Type": "Fail",
+      "Error": "IngestionFailed",
+      "Cause": "See the document version's failure_reason"
+    }
+  }
+}

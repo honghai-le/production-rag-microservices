@@ -1,0 +1,57 @@
+syntax = "proto3";
+
+package rag.routing.v1;
+
+// Sends every labelled query to one scenario, using a versioned policy.
+service RoutingService {
+  rpc Route(RouteRequest) returns (RouteResponse);
+}
+
+enum Scenario {
+  SCENARIO_UNSPECIFIED = 0;
+  SCENARIO_RAG = 1;
+  SCENARIO_FIXED_ANSWER = 2;
+  SCENARIO_CLARIFY = 3;
+  SCENARIO_CHITCHAT = 4;
+  SCENARIO_REFUSE = 5;
+  SCENARIO_HANDOFF = 6;
+  SCENARIO_STOPPED = 7;
+}
+
+// From the verified token, never from a model.
+message UserContext {
+  string user_id = 1;
+  string tenant = 2;
+  repeated string roles = 3;
+  repeated string groups = 4;
+}
+
+message LabeledQuery {
+  string query = 1;
+  // The translator's label as text, e.g. "knowledge_question". Kept as a string so this
+  // contract does not depend on the translator's: an unknown label routes to CLARIFY.
+  string label = 2;
+  optional string language = 3;
+}
+
+message RouteRequest {
+  string interaction_id = 1;
+  UserContext user = 2;
+  // 1 to 10 queries.
+  repeated LabeledQuery queries = 3;
+}
+
+message RoutingDecision {
+  string query = 1;
+  string label = 2;
+  Scenario scenario = 3;
+  // Which policy rule decided, e.g. "label.knowledge_question" or "handoff.keyword".
+  string reason_code = 4;
+  // Set when the scenario is FIXED_ANSWER.
+  optional string fixed_answer = 5;
+}
+
+message RouteResponse {
+  repeated RoutingDecision decisions = 1;
+  string policy_version = 2;
+}
