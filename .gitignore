@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# gRPC code generated from protos/ (Dockerfiles and local codegen)
+generated/
