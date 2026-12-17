@@ -2,23 +2,90 @@ syntax = "proto3";
 
 package rag.routing.v1;
 
-// Sends every labelled query to one scenario, using a versioned policy.
+// Decides what ms-chatbot does with each simple query of a turn. It returns labels only: it never
+// searches, answers, writes text for the user or opens a case. ms-chatbot does the work.
 service RoutingService {
   rpc Route(RouteRequest) returns (RouteResponse);
 }
 
-enum Scenario {
-  SCENARIO_UNSPECIFIED = 0;
-  SCENARIO_RAG = 1;
-  SCENARIO_FIXED_ANSWER = 2;
-  SCENARIO_CLARIFY = 3;
-  SCENARIO_CHITCHAT = 4;
-  SCENARIO_REFUSE = 5;
-  SCENARIO_HANDOFF = 6;
-  SCENARIO_STOPPED = 7;
+// What ms-chatbot does with one query. When parts of a turn disagree, the first in this order wins
+// for the turn: STOPPED, HANDOFF, REFUSE, CLARIFY, then the answer actions.
+enum Action {
+  ACTION_UNSPECIFIED = 0;
+  // Search the knowledge base with search_queries and answer from the evidence.
+  ACTION_SEARCH = 1;
+  // Send the approved answer of faq_id, word for word.
+  ACTION_ANSWER_FAQ = 2;
+  // Ask the user for the missing detail.
+  ACTION_CLARIFY = 3;
+  // A short social reply; no search.
+  ACTION_CHITCHAT = 4;
+  // Decline politely and say what the assistant covers.
+  ACTION_REFUSE = 5;
+  // Offer a person; ms-chatbot opens the case.
+  ACTION_HANDOFF = 6;
+  // The topic is switched off by the service owner.
+  ACTION_STOPPED = 7;
 }
 
-// From the verified token, never from a model.
+// Who decided.
+enum Tier {
+  TIER_UNSPECIFIED = 0;
+  // The policy's rules, in code.
+  TIER_RULES = 1;
+  // The reasoning tier (Claude), checked by code.
+  TIER_REASONED = 2;
+  // The reasoning tier failed or timed out: the rules decided instead.
+  TIER_DEGRADED = 3;
+}
+
+// How ms-chatbot searches, for ACTION_SEARCH.
+enum Plan {
+  PLAN_UNSPECIFIED = 0;
+  // One search.
+  PLAN_SINGLE_LOOKUP = 1;
+  // Independent searches, merged.
+  PLAN_PARALLEL_LOOKUPS = 2;
+  // One search per side of a comparison; the answer contrasts them.
+  PLAN_COMPARE = 3;
+  // The second search needs a fact from the first. At most one re-plan.
+  PLAN_MULTI_HOP = 4;
+  // The same subject at two points in time.
+  PLAN_CHANGES_OVER_TIME = 5;
+  // Steps of a procedure, in order.
+  PLAN_PROCEDURE = 6;
+}
+
+enum SignalType {
+  SIGNAL_TYPE_UNSPECIFIED = 0;
+  // About the user's own account, order or case.
+  SIGNAL_TYPE_PERSONAL_CASE = 1;
+  // Asks for a recommendation that depends on the user's situation.
+  SIGNAL_TYPE_ADVICE_REQUEST = 2;
+  SIGNAL_TYPE_COMPLAINT = 3;
+  // Something is broken, unsafe or compromised.
+  SIGNAL_TYPE_INCIDENT = 4;
+  SIGNAL_TYPE_LEGAL_RISK = 5;
+  SIGNAL_TYPE_HUMAN_REQUESTED = 6;
+  // The user may be in distress or at risk.
+  SIGNAL_TYPE_VULNERABILITY = 7;
+  // A detail needed to answer is missing.
+  SIGNAL_TYPE_MISSING_DETAIL = 8;
+}
+
+enum Strength {
+  STRENGTH_UNSPECIFIED = 0;
+  STRENGTH_WEAK = 1;
+  STRENGTH_STRONG = 2;
+}
+
+enum Priority {
+  PRIORITY_UNSPECIFIED = 0;
+  PRIORITY_NORMAL = 1;
+  PRIORITY_HIGH = 2;
+  PRIORITY_URGENT = 3;
+}
+
 message UserContext {
   string user_id = 1;
   string tenant = 2;
@@ -26,32 +93,104 @@ message UserContext {
   repeated string groups = 4;
 }
 
-message LabeledQuery {
-  string query = 1;
-  // The translator's label as text, e.g. "knowledge_question". Kept as a string so this
-  // contract does not depend on the translator's: an unknown label routes to CLARIFY.
-  string label = 2;
-  optional string language = 3;
+message Turn {
+  // "user" or "assistant".
+  string role = 1;
+  // Masked text.
+  string content = 2;
+}
+
+// Kept by ms-chatbot for the conversation.
+message ConversationState {
+  // A handoff case is already open.
+  bool case_open = 1;
+  // Clarifying questions asked so far. At the policy's limit, CLARIFY becomes HANDOFF.
+  uint32 clarifications_asked = 2;
+  // An earlier turn was refused.
+  bool refused_before = 3;
+}
+
+// One query from ms-query-translator. Label, topic and hints are text, so a new value never
+// breaks this contract: an unknown label goes to CLARIFY.
+message Query {
+  // q1, q2, ... in the translator's order; every decision refers to it.
+  string question_id = 1;
+  string query = 2;
+  string label = 3;
+  string topic = 4;
+  bool needs_reasoning = 5;
+  repeated string reasoning_hints = 6;
+  // The FAQ entry the translator matched, and its question (never its answer).
+  optional string faq_id = 7;
+  optional string faq_question = 8;
+  optional string language = 9;
 }
 
 message RouteRequest {
   string interaction_id = 1;
+  // From the verified token in ms-chatbot, never from a model.
   UserContext user = 2;
-  // 1 to 10 queries.
-  repeated LabeledQuery queries = 3;
+  // The whole masked message: hard keywords and signal quotes are checked against it.
+  string masked_message = 3;
+  // Recent turns, oldest first.
+  repeated Turn history = 4;
+  ConversationState state = 5;
+  repeated Query queries = 6;
 }
 
-message RoutingDecision {
-  string query = 1;
-  string label = 2;
-  Scenario scenario = 3;
-  // Which policy rule decided, e.g. "label.knowledge_question" or "handoff.keyword".
-  string reason_code = 4;
-  // Set when the scenario is FIXED_ANSWER.
-  optional string fixed_answer = 5;
+message Signal {
+  SignalType type = 1;
+  Strength strength = 2;
+  // The words of the message that show it.
+  string quote = 3;
+  // False when the quote is not in the masked message. The signal is kept: a missed handoff costs
+  // more than an extra one.
+  bool quote_verified = 4;
+}
+
+message Handoff {
+  // Reason codes: personal_case, complaint, incident, legal_risk, human_requested, vulnerability,
+  // advice_request, needs_human, clarify_limit.
+  repeated string reasons = 1;
+  Priority priority = 2;
+  // Queue of the case, from the policy (by topic).
+  string queue = 3;
+}
+
+message QueryDecision {
+  string question_id = 1;
+  Action action = 2;
+  Tier tier = 3;
+  // The topic routing settled on (the reasoning tier may correct the translator's).
+  string topic = 4;
+  // Reason codes, for logs and evaluation: faq.match, label.chitchat, topic.refused, signal.complaint, ...
+  repeated string reasons = 5;
+  repeated Signal signals = 6;
+  // ACTION_SEARCH only.
+  Plan plan = 7;
+  repeated string search_queries = 8;
+  // ACTION_ANSWER_FAQ only.
+  optional string faq_id = 9;
+  // ACTION_HANDOFF only.
+  optional Handoff handoff = 10;
+}
+
+message TurnDecision {
+  // Answer nothing in this turn: a strong complaint, incident or legal risk goes to a person first.
+  bool hold_answers = 1;
+  // Every handoff of the turn merged into one case: reasons combined, highest priority.
+  optional Handoff handoff = 2;
 }
 
 message RouteResponse {
-  repeated RoutingDecision decisions = 1;
-  string policy_version = 2;
+  string policy_version = 1;
+  string scope_version = 2;
+  TurnDecision turn = 3;
+  // One per query, in the request's order.
+  repeated QueryDecision parts = 4;
+  // Set when the reasoning tier ran for at least one query.
+  optional string model_id = 5;
+  optional string prompt_version = 6;
+  // The reasoning tier failed for at least one query; those parts have TIER_DEGRADED.
+  bool degraded = 7;
 }

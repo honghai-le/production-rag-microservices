@@ -5,7 +5,7 @@ from src.applications.ports import TokenVaultPort
 
 
 class UnmaskUseCase:
-    """Put back only the values this user may see."""
+    """Restore only the tokens whose entity types this user is allowed to see."""
 
     def __init__(self, token_vault: TokenVaultPort) -> None:
         self._vault = token_vault

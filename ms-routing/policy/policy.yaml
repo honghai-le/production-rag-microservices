@@ -1,30 +1,58 @@
-# Routing policy. Checked in this order; the first match wins.
-# Change it through a pull request: every change runs the golden set and the refusal tests.
-version: "2026-12-16.1"
+# Routing policy: the rules of tier 1, and the limits the reasoning tier (tier 2) must respect.
+# Change it only through a pull request; CI re-runs the golden set and the refusal evaluations.
+# Topic ids come from config/scope.yaml. Reason codes appear in every decision and in the logs.
+version: "2026-12-17.1"
 
-# 1. Emergency stop: labels or topics switched off by the service owner, without a deploy.
+# 1. Emergency stop: switched off by the service owner, without a deploy. Checked first; final.
 emergency_stop:
+  topics: []
   labels: []
   keywords: []
-  notice: "This topic is not available right now. Would you like to talk to a person?"
 
-# 2. Mandatory handoff: always goes to a person. A model cannot remove a case from here.
-mandatory_handoff:
+handoff:
+  # 2. Hard handoff: always a person, before any FAQ match. No model can remove it.
   labels: [needs_human]
-  keywords: ["complaint", "lawyer", "legal action", "speak to a person"]
+  keywords:
+    human_requested: ["speak to a person", "talk to a person", "talk to a human", "real person", "live agent"]
+    legal_risk: ["lawyer", "legal action", "take you to court", "sue you"]
+    incident: ["data breach", "account was hacked", "someone else logged in", "fraudulent charge"]
 
-# 3. Approved fixed answers: reviewed text, sent as is, no model call.
-fixed_answers:
-  - id: support-hours
-    match: ["support hours", "when are you open", "opening hours"]
-    answer: "Our support team is available Monday to Friday, 9:00 to 18:00."
-    audiences: [staff, customer]
-    valid_until: "2027-12-31"
+  # Strong signals from the reasoning tier that hand off, and those that also hold every answer
+  # of the turn (a complaint is answered by a person first, not next to a search result).
+  signals: [personal_case, complaint, incident, legal_risk, human_requested, vulnerability]
+  exclusive_signals: [complaint, incident, legal_risk]
 
-# 4 and 5. Fallback and RAG, by label. An unknown label goes to clarify.
-label_scenarios:
-  knowledge_question: rag
-  about_attachment: rag
+  priorities:
+    incident: urgent
+    vulnerability: urgent
+    legal_risk: high
+    complaint: high
+  queues:
+    billing: billing
+    account: account
+  default_queue: support
+
+  # Clarifying questions per conversation. One more and the next clarify becomes a handoff.
+  clarify_limit: 2
+
+# 3. Not a handoff on their own, but the reasoning tier looks at the query first.
+review_keywords:
+  - complaint
+  - unacceptable
+  - cancel my account
+  - charged twice
+  - refund
+  - urgent
+  - not working
+
+# 4. The label's action when the rules decide. needs_human is a hard handoff above.
+label_actions:
+  knowledge_question: search
+  about_attachment: search
   chitchat: chitchat
   out_of_scope: refuse
   unclear: clarify
+  needs_human: handoff
+
+# Most search queries for one question (the reasoning tier may split a comparison).
+max_search_queries: 4

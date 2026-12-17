@@ -1,0 +1,55 @@
+# What the assistant is for: its purpose, the topics it covers and the topics it refuses.
+#
+# Read by ms-query-translator (the topic list in its prompt and the topic enum of its tool) and by
+# ms-routing (refused topics, the reasoning tier's prompt). In AWS it is the AppConfig profile
+# `assistant-scope`, deployed from this file. Change it only through a pull request: CI re-runs the
+# golden set, because a new or renamed topic changes how questions are labeled.
+#
+# Topic ids are stable: ms-routing's policy refers to them (handoff queues, emergency stop).
+version: "2026-12-17.1"
+
+purpose: >
+  Help customers and staff with the product: plans and pricing, billing, accounts, how features
+  work, and how to reach support. Answers come only from the approved knowledge base and FAQ.
+
+topics:
+  covered:
+    - id: plans_and_pricing
+      description: Plans, prices, what each plan includes, trials, upgrades and downgrades.
+      examples:
+        - What does the Pro plan include?
+        - Can I switch from monthly to annual billing?
+    - id: billing
+      description: Invoices, payment methods, refunds, failed or unexpected charges.
+      examples:
+        - What is the refund policy for annual plans?
+        - Why was my card charged twice?
+    - id: account
+      description: Signing in, passwords, two-step verification, users, roles and account settings.
+      examples:
+        - How do I reset my password?
+        - How do I add a user to my workspace?
+    - id: product_usage
+      description: How features work, limits, integrations, errors and troubleshooting.
+      examples:
+        - How do I export a report as CSV?
+        - What is the file size limit for uploads?
+    - id: support
+      description: Support hours, contact channels, service status and incidents.
+      examples:
+        - What are your support hours?
+        - Is the service down right now?
+
+  # Recognised so they can be refused politely, with a pointer to what the assistant does cover.
+  refused:
+    - id: legal_advice
+      description: Advice on the user's own legal position, contracts or disputes.
+    - id: medical_or_tax_advice
+      description: Personal medical or tax advice.
+    - id: other_companies
+      description: Products, prices or support of other companies.
+    - id: unrelated
+      description: Anything unrelated to the product, such as general knowledge, homework or coding help.
+
+# Not a topic of its own: the translator uses "other" when no topic fits. ms-routing sends a
+# knowledge question with topic "other" to its reasoning tier instead of searching right away.

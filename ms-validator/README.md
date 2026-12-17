@@ -97,4 +97,4 @@ tests/                       grpc/, unit/
 docker build --platform linux/arm64 -f ms-validator/Dockerfile -t ms-validator .   # from the repository root
 ```
 
-The online service runs on ECS Fargate behind ECS Service Connect as `validator:50051` ([`Dockerfile`](Dockerfile), [`template.yaml`](template.yaml)). The same image runs the evaluation CLI in CI and as the scheduled task.
+The online service runs on ECS Fargate behind ECS Service Connect as `validator:50051` ([`Dockerfile`](Dockerfile)). The same image runs the evaluation CLI in CI and as the scheduled task. The stack is `rag-validator` in the CDK app under [`infra/`](../infra/README.md). It holds the service, the review queue and the nightly `score-sample` task: `cd infra && cdk deploy rag-validator`.

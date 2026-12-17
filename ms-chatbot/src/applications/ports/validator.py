@@ -21,7 +21,7 @@ class AnswerCheckResult:
 
 class ValidatorPort(Protocol):
     async def check_sentence(self, sentence: str, passages: Sequence[Passage]) -> SentenceCheckResult:
-        """Citations point to given passages; numbers, dates and amounts appear in them."""
+        """Each citation refers to a supplied passage, and every number, date or amount is found in it."""
 
     async def check_answer(
         self, answer: str, passages: Sequence[Passage], *, interaction_id: str

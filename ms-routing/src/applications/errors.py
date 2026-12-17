@@ -45,13 +45,19 @@ class DependencyUnavailableError(ApplicationError):
     code = "dependency_unavailable"
 
 
-class PolicyUnavailableError(DependencyUnavailableError):
-    """No policy has been loaded yet. Without one nothing is routed: ms-chatbot hands off."""
+class ConfigUnavailableError(DependencyUnavailableError):
+    """No routing policy or scope has been loaded yet. Nothing is routed: ms-chatbot hands off."""
 
-    code = "policy_unavailable"
+    code = "config_unavailable"
 
 
-class InvalidPolicyError(ProviderConfigurationError):
-    """The policy document is invalid. The last good policy stays in use."""
+class InvalidConfigError(ProviderConfigurationError):
+    """The policy or scope document is invalid. The last good version stays in use."""
 
-    code = "invalid_policy"
+    code = "invalid_config"
+
+
+class ReasonerError(ModelProviderError):
+    """The reasoning tier failed, declined, timed out or did not call its tool. The rules decide instead."""
+
+    code = "reasoner_error"

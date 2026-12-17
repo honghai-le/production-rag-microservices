@@ -14,15 +14,15 @@ from pymongo import AsyncMongoClient
 from src.configs.settings import get_settings
 from src.infrastructures.auth import JwtVerifier
 from src.infrastructures.aws import read_secret_field
-from src.infrastructures.embedders import LambdaQueryEmbedder
+from src.infrastructures.cases import EventBridgeCaseIntake
 from src.infrastructures.grpc_clients import (
     GrpcGuardrailClient,
     GrpcQueryTranslatorClient,
+    GrpcRetrieverClient,
     GrpcRoutingClient,
     GrpcValidatorClient,
 )
 from src.infrastructures.llms import ClaudeAnswerModel
-from src.infrastructures.search import CohereReranker, OpenSearchKnowledgeIndex, create_opensearch_client
 from src.infrastructures.stores import DocumentDbAnswerCache, DocumentDbConversationStore, DocumentDbEventLog
 from src.presenters.apis.exception_handlers import register_exception_handlers
 from src.presenters.apis.middlewares import request_id_middleware
@@ -40,7 +40,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     translator = GrpcQueryTranslatorClient(
         settings.QUERY_TRANSLATOR_TARGET, timeout=timeout, max_message_bytes=max_bytes
     )
-    routing = GrpcRoutingClient(settings.ROUTING_TARGET, timeout=timeout, max_message_bytes=max_bytes)
+    routing = GrpcRoutingClient(
+        settings.ROUTING_TARGET, timeout=settings.ROUTING_TIMEOUT_SECONDS, max_message_bytes=max_bytes
+    )
+    retriever = GrpcRetrieverClient(
+        settings.RETRIEVER_TARGET, timeout=settings.RETRIEVE_TIMEOUT_SECONDS, max_message_bytes=max_bytes
+    )
     validator = GrpcValidatorClient(
         settings.VALIDATOR_TARGET,
         timeout=timeout,
@@ -58,7 +63,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     await asyncio.gather(conversation_store.ensure_indexes(), event_log.ensure_indexes(), answer_cache.ensure_indexes())
 
-    opensearch = create_opensearch_client(settings.OPENSEARCH_HOST, region=settings.AWS_REGION)
     claude_client = AsyncAnthropicBedrockMantle(
         aws_region=settings.AWS_REGION,
         max_retries=settings.MAX_RETRIES,
@@ -68,13 +72,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.guardrail = guardrail
     app.state.query_translator = translator
     app.state.routing = routing
+    app.state.retriever = retriever
     app.state.validator = validator
     app.state.conversation_store = conversation_store
     app.state.event_log = event_log
     app.state.answer_cache = answer_cache
-    app.state.embedder = LambdaQueryEmbedder(settings.EMBEDDER_FUNCTION_NAME, region=settings.AWS_REGION)
-    app.state.knowledge_index = OpenSearchKnowledgeIndex(opensearch, alias=settings.OPENSEARCH_INDEX_ALIAS)
-    app.state.reranker = CohereReranker(settings.RERANK_MODEL_ID, region=settings.AWS_REGION)
+    app.state.case_intake = EventBridgeCaseIntake(settings.CASE_EVENT_BUS, region=settings.AWS_REGION)
     app.state.answer_model = ClaudeAnswerModel(
         claude_client,
         model_id=settings.ANSWER_MODEL_ID,
@@ -91,8 +94,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             guardrail.close(),
             translator.close(),
             routing.close(),
+            retriever.close(),
             validator.close(),
-            opensearch.close(),
             claude_client.close(),
             mongo_client.close(),
         )

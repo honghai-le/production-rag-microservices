@@ -6,3 +6,5 @@ pydantic==2.12.3
 pydantic-settings==2.10.1
 pyyaml==6.0.3
 boto3==1.42.97
+# TODO: confirm AsyncAnthropicBedrockMantle is in this release before building.
+anthropic[bedrock]==0.125.0

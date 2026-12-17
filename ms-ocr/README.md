@@ -76,8 +76,8 @@ tests/                       lambdas/, unit/
 
 ## Deploy
 
-AWS SAM, zip package, `Handler: handler.handler` ([`template.yaml`](template.yaml)). pypdfium2 ships native wheels, so build on Amazon Linux for arm64:
+The stack is `rag-ocr` in the CDK app under [`infra/`](../infra/README.md). It builds the zip in the Lambda Python 3.13 image for arm64 (`requirements.txt`, `handler.py`, `src/`), and the handler is `handler.handler`. Building in that image matters here, because pypdfium2 ships native wheels:
 
 ```bash
-sam build --use-container && sam deploy --guided
+cd infra && cdk deploy rag-ocr
 ```

@@ -1,6 +1,6 @@
 # ms-chatbot
 
-Serves the RAG system. It owns the chat API and the conversation state. It calls the other serving services in order, retrieves evidence (hybrid search and rerank), asks Claude for a cited answer, and streams the answer back as server-sent events (SSE).
+Serves the RAG system. It owns the chat API and the conversation state. It calls the other serving services in order, carries out what ms-routing decided for each query, asks Claude for a cited answer from ms-retriever's passages, and streams the reply to the user over server-sent events (SSE).
 
 > **Template:** the structure, contract and configuration are in place. The logic is still `TODO`.
 
@@ -9,9 +9,9 @@ Serves the RAG system. It owns the chat API and the conversation state. It calls
 | Direction | Protocol | Why |
 |---|---|---|
 | User → ms-chatbot | **REST + SSE** over HTTPS, through the public ALB | Browsers and the web app speak it natively. One request streams the whole answer. |
-| ms-chatbot → guardrail, query-translator, routing, validator | **gRPC** through ECS Service Connect (`guardrail:50051`, ...) | Typed contracts from [`protos/`](../protos), deadlines on every call, one long-lived HTTP/2 channel per service |
-| ms-chatbot → ms-embedder | **Lambda invoke** (boto3) | ms-embedder is a Lambda function |
-| ms-chatbot → OpenSearch, DocumentDB, Bedrock | AWS SDKs and drivers | |
+| ms-chatbot → guardrail, query-translator, routing, retriever, validator | **gRPC** through ECS Service Connect (`guardrail:50051`, ...) | Typed contracts from [`protos/`](../protos), deadlines on every call, one long-lived HTTP/2 channel per service |
+| ms-chatbot → case system | **EventBridge** `HandoffRequested` event | The case system is outside this repo; one event per handoff, masked text only |
+| ms-chatbot → DocumentDB, Bedrock | AWS SDKs and drivers | |
 
 ## REST API
 
@@ -38,46 +38,57 @@ The chat request is a `POST`, not a browser `EventSource` (which can only `GET`)
 
 | Event | Data | When |
 |---|---|---|
-| `status` | `{"stage": "checking" \| "understanding" \| "searching" \| "writing" \| "verifying"}` | A stage starts |
-| `delta` | `{"text": "One checked sentence. "}` | A sentence passed the output checks |
-| `citation` | `{"marker": "S1", "document_id": "...", "title": "...", "page": 3, "uri": "..."}` | A source is cited for the first time |
-| `answer` | `{"text": "...", "scenario": "fixed_answer" \| "clarify" \| "refuse" \| "handoff" \| "chitchat"}` | A scenario answered in one piece |
-| `verified` | `{"supported": true}` | The support check passed |
-| `retract` | `{"reason": "not_supported", "replacement": "..."}` | The support check failed, and the client replaces the streamed answer |
+| `status` | `{"stage": "checking" \| "understanding" \| "searching" \| "writing" \| "verifying", "question_id": "q1"}` | A stage starts (`question_id` from `searching` on) |
+| `delta` | `{"question_id": "q1", "text": "One checked sentence. "}` | A sentence passed the output checks |
+| `citation` | `{"question_id": "q1", "marker": "S1", "document_id": "...", "title": "...", "page": 3, "uri": "..."}` | A source is cited for the first time |
+| `answer` | `{"question_id": "q2", "action": "answer_faq" \| "clarify" \| "chitchat" \| "refuse" \| "stopped", "text": "...", "faq_id": "..."}` | A query answered in one piece |
+| `verified` | `{"question_id": "q1", "supported": true}` | The support check passed |
+| `retract` | `{"question_id": "q1", "reason": "not_supported", "replacement": "..."}` | The support check failed or the model declined; the client replaces that query's streamed answer |
+| `handoff` | `{"handoff_id": "h_...", "priority": "normal" \| "high" \| "urgent", "queue": "billing", "text": "..."}` | A person takes over: at most one per turn |
 | `error` | `{"code": "...", "retryable": true}` | Any failure. The stream never just goes silent. |
 | `done` | `{"interaction_id": "it_123"}` | Always the last event |
+
+A message with two questions gets two answers in one stream, told apart by `question_id` (`q1`, `q2`, ... in the order the translator found them).
 
 Each event has an `id`, so a client that reconnects with `Last-Event-ID` misses nothing. A keep-alive comment is sent every `SSE_PING_SECONDS`, so proxies don't close an idle stream.
 
 ## Flow of one question
 
 1. **Save the question** with status `received` and a new `interaction_id`, before any other work.
-2. **ms-guardrail `CheckInput`.** If the message is blocked, send an `answer` with a refusal, then `done`. From here on only masked text is used.
-3. **Answer cache.** If there is a verified answer for the same masked question, access scope, index version and prompt version, replay it.
-4. **ms-query-translator `Translate`** returns labeled simple queries.
-5. **ms-routing `Route`** returns one scenario per query. Scenarios other than RAG answer in a single `answer` event.
-6. **Retrieve** (RAG scenario):
-   - Embed the queries through **ms-embedder**.
-   - Run BM25 and k-NN on OpenSearch, with the access filter inside both queries.
-   - Fuse the results with RRF and rerank them with Cohere Rerank 3.5.
-7. **Sufficiency gate.** If there is too little evidence (the top rerank score is under `MIN_RERANK_SCORE`), ask a clarifying question or hand off. Never guess.
-8. **Generate.** Claude streams an answer that uses only the numbered passages and cites them as `[S1]`.
-9. **Sentence gate.** Each finished sentence goes through:
-   - ms-guardrail `CheckOutput` and ms-validator `CheckSentence`, run in parallel;
-   - then ms-guardrail `Unmask`;
-   - then out to the user as a `delta`.
-10. **Support check.** ms-validator `CheckAnswer` runs on the whole answer and returns `verified` or `retract`.
-11. **Save the answer** with its sources, route, model, prompt and policy versions. Cache it only if it is verified.
+2. **ms-guardrail `CheckInput`.** If the message is blocked, send an `answer` with a refusal, then `done`. Every later step uses the masked text only.
+3. **Answer cache.** If there is a verified answer for the same masked question, access scope, index, prompt, policy and FAQ versions, replay it.
+4. **ms-query-translator `Translate`** returns standalone queries, each with a label, a topic, an FAQ match (id and question, never the answer) and reasoning hints. This service numbers them `q1`, `q2`, ...
+5. **Speculative search.** For each knowledge question without an FAQ match, ms-retriever `Retrieve` starts at once with the query as written. It is used only if ms-routing then returns `SEARCH` with that same query; any other decision cancels it. The access filter applies as always.
+6. **ms-routing `Route`**, with the masked message, the recent turns and the conversation state (case open, clarifications asked, refused before). It returns an action per query and one decision for the turn. It only labels; this service does the work.
+7. **Hold.** If the turn says `hold_answers` (a strong complaint, incident or legal risk), answer nothing: send one `handoff` event and stop.
+8. **Each query, in order:**
+
+   | Action | What this service does |
+   |---|---|
+   | `search` | ms-retriever `Retrieve` with routing's search queries (or the speculative result). No covered query → ask for details, never guess. Some covered → Claude answers those and says which part it could not find. Then the sentence gate and the support check below. |
+   | `answer_faq` | ms-retriever `GetFaqAnswer`: the reviewed answer, word for word, in one `answer` event. An entry that is gone, expired or not for this user falls back to `search`. |
+   | `clarify`, `chitchat`, `refuse`, `stopped` | A fixed reply from [`replies.py`](src/domains/prompts/replies.py). No model call. |
+   | `handoff` | Nothing here: it is part of the turn's handoff (step 9). |
+
+   For `search`:
+   - **Generate.** Claude streams an answer that uses only the numbered passages and cites them as `[S1]`.
+   - **Sentence gate.** Each finished sentence goes through ms-guardrail `CheckOutput` and ms-validator `CheckSentence` in parallel, then ms-guardrail `Unmask`, then out to the user as a `delta`.
+   - **Support check.** ms-validator `CheckAnswer` runs on the whole answer and returns `verified` or `retract`.
+9. **Handoff.** If any query was handed off, publish one `HandoffRequested` event for the turn (reasons merged, highest priority, the policy's queue) and send one `handoff` event.
+10. **Conversation state.** Count a clarification, reset the count after an answer, and mark an open case or a refusal. The next turn sends it to ms-routing.
+11. **Save the answer** with its actions, sources, FAQ ids, handoff id, model, prompt and policy versions. The translation and the routing decision are stored as checkpoints of the interaction. Cache it only if every streamed answer is verified and nothing was handed off.
 
 ### Failure rules
 
 | What failed | Result |
 |---|---|
 | A guardrail call | The answer stops: fail closed |
-| A cache read or write | Treated as a cache miss: fail open |
+| ms-routing, or a response for other queries | The turn goes to a person (`handoff` event). A route is never guessed. |
+| A speculative search | Ignored: the real search runs |
+| A cache read or write, a checkpoint | Logged; the answer goes on: fail open |
 | Anything else | An `error` event, then `done` |
 
-gRPC calls retry only `UNAVAILABLE`, at most 3 attempts, inside the call's deadline.
+gRPC calls retry only `UNAVAILABLE`, at most 3 attempts, inside the call's deadline. `ROUTING_TIMEOUT_SECONDS` is longer than ms-routing's own reasoning timeout, so a slow reasoning call degrades to the rules inside ms-routing before this service gives up on it.
 
 ## Configuration
 
@@ -89,18 +100,17 @@ All settings come from environment variables ([`src/configs/settings.py`](src/co
 | `ROOT_PATH`, `API_PREFIX` | `""`, `/api/v1` | ASGI root path and route prefix |
 | `CORS_ALLOWED_ORIGINS` | `[]` | Web app origins (JSON list). Credentials are allowed, so never `["*"]` |
 | `SSE_PING_SECONDS` | `15` | Keep-alive interval |
-| `AWS_REGION` | `us-east-1` | Region of Bedrock, Lambda and OpenSearch |
-| `GUARDRAIL_TARGET`, `QUERY_TRANSLATOR_TARGET`, `ROUTING_TARGET`, `VALIDATOR_TARGET` | `guardrail:50051`, ... | gRPC addresses (Service Connect names) |
+| `AWS_REGION` | `us-east-1` | Region of Bedrock, EventBridge and Secrets Manager |
+| `GUARDRAIL_TARGET`, `QUERY_TRANSLATOR_TARGET`, `ROUTING_TARGET`, `RETRIEVER_TARGET`, `VALIDATOR_TARGET` | `guardrail:50051`, ... | gRPC addresses (Service Connect names) |
 | `GRPC_TIMEOUT_SECONDS` | `5` | Deadline of each internal gRPC call |
+| `ROUTING_TIMEOUT_SECONDS` | `12` | Deadline of `Route`, above ms-routing's reasoning timeout |
+| `RETRIEVE_TIMEOUT_SECONDS` | `10` | Deadline of `Retrieve` and `GetFaqAnswer` |
 | `CHECK_ANSWER_TIMEOUT_SECONDS` | `30` | Deadline of `CheckAnswer` (it calls a judge model) |
 | `GRPC_MAX_MESSAGE_BYTES` | 4 MiB | Largest gRPC message |
-| `EMBEDDER_FUNCTION_NAME` | | ms-embedder Lambda function |
-| `OPENSEARCH_HOST` | | OpenSearch domain endpoint, without `https://` |
-| `OPENSEARCH_INDEX_ALIAS` | `knowledge-live` | Alias that serving reads. It is switched when the index is rebuilt for a new embedding |
-| `RERANK_MODEL_ID` | `cohere.rerank-v3-5:0` | Bedrock rerank model |
-| `CANDIDATES_PER_QUERY` | `40` | Hits taken from each of BM25 and k-NN |
-| `RERANK_TOP_N` | `8` | Passages sent to the model |
-| `MIN_RERANK_SCORE` | `0.3` | Sufficiency gate |
+| `RETRIEVE_TOP_N` | `8` | Passages sent to the model for one query |
+| `SPECULATIVE_SEARCH` | `true` | Search knowledge questions while ms-routing decides |
+| `CASE_EVENT_BUS` | | EventBridge bus of `HandoffRequested` events |
+| `DEFAULT_HANDOFF_QUEUE` | `general` | Queue when the policy set none (routing unavailable) |
 | `ANSWER_MODEL_ID` | `anthropic.claude-opus-5-5` | Bedrock model ID for answers |
 | `ANSWER_EFFORT` | `medium` | `output_config.effort` |
 | `ANSWER_MAX_TOKENS` | `4096` | Output limit |
@@ -119,19 +129,18 @@ The answer prompt's version (`PROMPT_VERSION` in [`src/domains/prompts/answer.py
 server.py                    uvicorn entry point: create_app()
 src/
 ├── configs/settings.py
-├── domains/                 Interaction, Evidence, StreamEvent, RRF fusion, sentence splitting, prompts
+├── domains/                 queries, routing decisions, evidence, stream events, sentence splitting, prompts, replies
 ├── applications/
 │   ├── dtos/                chat, conversation, feedback
-│   ├── ports/               guardrail, query translator, router, validator, retrieval, answer model, stores
-│   ├── use_cases/           chat (the whole flow), retrieve_evidence, replay_events, cancel_chat,
-│   │                        get_conversation, submit_feedback
+│   ├── ports/               guardrail, query translator, router, retriever, validator, answer model,
+│   │                        case intake, stores
+│   ├── use_cases/           chat (the whole flow), replay_events, cancel_chat, get_conversation, submit_feedback
 │   └── errors.py
 ├── infrastructures/
-│   ├── grpc_clients/        one channel per service; guardrail, translator, routing, validator clients
-│   ├── embedders/           ms-embedder Lambda client
-│   ├── search/              OpenSearch hybrid search, Cohere Rerank on Bedrock
+│   ├── grpc_clients/        one channel per service; guardrail, translator, routing, retriever, validator
+│   ├── cases/               HandoffRequested events on EventBridge
 │   ├── llms/                Claude answer model (streaming)
-│   ├── stores/              DocumentDB conversations, events, answer cache
+│   ├── stores/              DocumentDB interactions and checkpoints, conversation state, events, answer cache
 │   ├── auth/                JWT verifier (JWKS)
 │   ├── aws/                 Secrets Manager
 │   └── context.py           request id for logs and outgoing metadata
@@ -153,4 +162,4 @@ docker build --platform linux/arm64 -f ms-chatbot/Dockerfile -t ms-chatbot .   #
 docker run --env-file ms-chatbot/.env.example -p 8000:8000 ms-chatbot
 ```
 
-The service runs on ECS Fargate behind an internet-facing ALB ([`Dockerfile`](Dockerfile), [`template.yaml`](template.yaml)). The ALB listens on HTTPS, with an idle timeout of at least 300 s for SSE. The service joins Service Connect as a client only: it calls the four gRPC services by name and serves nothing on the mesh.
+It runs on ECS Fargate behind an internet-facing ALB. The ALB listens on HTTPS, with an idle timeout of at least 300 s for SSE. The service joins Service Connect as a client only: it calls the five gRPC services by name and serves nothing on the mesh. The stack is `rag-chatbot` in the CDK app under [`infra/`](../infra/README.md).

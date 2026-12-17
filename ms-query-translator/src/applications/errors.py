@@ -49,3 +49,15 @@ class TranslationModelError(ModelProviderError):
     """Claude failed, declined or did not call its tool. The use case falls back to one UNCLEAR query."""
 
     code = "translation_model_error"
+
+
+class ConfigUnavailableError(DependencyUnavailableError):
+    """No scope has been loaded yet. Without one the translator cannot label topics: it refuses to serve."""
+
+    code = "config_unavailable"
+
+
+class InvalidConfigError(ProviderConfigurationError):
+    """The scope or FAQ document is invalid. The last good version stays in use."""
+
+    code = "invalid_config"

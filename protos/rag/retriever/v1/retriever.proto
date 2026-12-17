@@ -1,0 +1,82 @@
+syntax = "proto3";
+
+package rag.retriever.v1;
+
+// Evidence from the knowledge base, and the approved answers of the FAQ.
+//
+// ms-chatbot calls it over ECS Service Connect. Projects outside this system reach the same use
+// cases through the MCP presenter, which verifies the caller's own token. Over gRPC the caller is
+// trusted: it sends the user context taken from the verified token, never from a model, and
+// every search is filtered by it.
+service RetrieverService {
+  // Hybrid search (BM25 and k-NN) for each query, reranked against that query, then merged so
+  // every query keeps its best passages. INVALID_ARGUMENT for no query or too many.
+  rpc Retrieve(RetrieveRequest) returns (RetrieveResponse);
+
+  // The approved answer of one FAQ entry. NOT_FOUND when the entry does not exist, has expired or
+  // is not for this user's audience: ms-chatbot then searches instead.
+  rpc GetFaqAnswer(GetFaqAnswerRequest) returns (GetFaqAnswerResponse);
+}
+
+message UserContext {
+  string user_id = 1;
+  string tenant = 2;
+  repeated string groups = 3;
+  repeated string roles = 4;
+}
+
+message RetrieveRequest {
+  string interaction_id = 1;
+  UserContext user = 2;
+  // The search queries of one routed query (QueryDecision.search_queries).
+  repeated string queries = 3;
+  // Passages to return. The service default when unset; capped by the service.
+  optional uint32 top_n = 4;
+}
+
+message Passage {
+  string chunk_id = 1;
+  string document_id = 2;
+  string document_version = 3;
+  string title = 4;
+  string text = 5;
+  optional uint32 page = 6;
+  string source_uri = 7;
+  // Rerank relevance score against its best-matching query, from 0 to 1.
+  float score = 8;
+  // Indexes into RetrieveResponse.coverage: the queries this passage was ranked for.
+  repeated uint32 matched_queries = 9;
+}
+
+message QueryCoverage {
+  // The query as searched (trimmed; duplicates removed).
+  string query = 1;
+  float best_score = 2;
+  // A passage scored at least the sufficiency threshold for this query.
+  bool sufficient = 3;
+}
+
+message RetrieveResponse {
+  // Best of each query first, then the second best of each, and so on.
+  repeated Passage passages = 1;
+  repeated QueryCoverage coverage = 2;
+  // Every query is covered. When false, ms-chatbot says what it could not find.
+  bool sufficient = 3;
+  // The concrete index behind the live alias, e.g. knowledge-v7. Part of the answer cache key.
+  string index_version = 4;
+}
+
+message GetFaqAnswerRequest {
+  string interaction_id = 1;
+  UserContext user = 2;
+  // The UUID from SimpleQuery.faq_id / QueryDecision.faq_id.
+  string faq_id = 3;
+}
+
+message GetFaqAnswerResponse {
+  string faq_id = 1;
+  string question = 2;
+  // Reviewed text, sent to the user word for word.
+  string answer = 3;
+  string faq_version = 4;
+}
