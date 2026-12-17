@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "canonical-document/1.0",
   "title": "Canonical document",
-  "description": "What ms-parser and ms-ocr produce and ms-chunking reads. Stored in S3 so the index can be rebuilt without parsing or OCR again.",
+  "description": "What ms-parser and ms-ocr produce and ms-chunking reads. Kept in S3, so re-indexing never needs a second parsing or OCR pass.",
   "type": "object",
   "required": ["schema_version", "document_id", "document_version", "source", "metadata", "pages", "blocks"],
   "properties": {

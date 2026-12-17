@@ -9,11 +9,16 @@ from rag.query_translator.v1 import query_translator_pb2 as pb2
 from rag.query_translator.v1 import query_translator_pb2_grpc as pb2_grpc
 
 from src.applications.errors import DependencyUnavailableError
-from src.domains import LabeledQuery, Turn
+from src.applications.ports import Translation
+from src.domains import SimpleQuery, Turn
 from src.infrastructures.grpc_clients.channel import create_channel, outgoing_metadata
 
 SERVICE = "rag.query_translator.v1.QueryTranslatorService"
-LABEL_PREFIX = "QUERY_LABEL_"
+
+
+def _name(enum: object, prefix: str, value: int) -> str:
+    # QUERY_LABEL_KNOWLEDGE_QUESTION -> "knowledge_question": the text value ms-routing reads.
+    return enum.Name(value).removeprefix(prefix).lower()  # type: ignore[attr-defined]
 
 
 class GrpcQueryTranslatorClient:
@@ -24,7 +29,7 @@ class GrpcQueryTranslatorClient:
 
     async def translate(
         self, message: str, history: Sequence[Turn], *, has_attachments: bool, interaction_id: str
-    ) -> list[LabeledQuery]:
+    ) -> Translation:
         request = pb2.TranslateRequest(
             interaction_id=interaction_id,
             message=message,
@@ -37,15 +42,30 @@ class GrpcQueryTranslatorClient:
             raise DependencyUnavailableError(
                 "ms-query-translator Translate failed.", detail={"status": exc.code().name}, cause=exc
             ) from exc
-        return [
-            LabeledQuery(
-                query=q.query,
-                # QUERY_LABEL_KNOWLEDGE_QUESTION -> "knowledge_question", the value ms-routing's policy uses.
-                label=pb2.QueryLabel.Name(q.label).removeprefix(LABEL_PREFIX).lower(),
-                language=q.language if q.HasField("language") else None,
-            )
-            for q in response.queries
-        ]
+        if not response.queries:
+            raise DependencyUnavailableError("ms-query-translator returned no queries.")
+        return Translation(
+            queries=tuple(self._query(f"q{number}", q) for number, q in enumerate(response.queries, start=1)),
+            model=response.model,
+            prompt_version=response.prompt_version,
+            scope_version=response.scope_version,
+            faq_version=response.faq_version,
+            fallback_used=response.fallback_used,
+        )
+
+    @staticmethod
+    def _query(question_id: str, q: pb2.SimpleQuery) -> SimpleQuery:
+        return SimpleQuery(
+            question_id=question_id,
+            query=q.query,
+            label=_name(pb2.QueryLabel, "QUERY_LABEL_", q.label),
+            topic=q.topic or "other",
+            needs_reasoning=q.needs_reasoning,
+            reasoning_hints=tuple(_name(pb2.ReasoningHint, "REASONING_HINT_", h) for h in q.reasoning_hints),
+            faq_id=q.faq_id if q.HasField("faq_id") else None,
+            faq_question=q.faq_question if q.HasField("faq_question") else None,
+            language=q.language if q.HasField("language") else None,
+        )
 
     async def close(self) -> None:
         await self._channel.close()

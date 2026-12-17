@@ -151,6 +151,8 @@ activemq-data/
 
 # Environments
 .env
+.env.*
+!.env.example
 .envrc
 .venv
 env/
@@ -224,3 +226,9 @@ __marimo__/
 
 # gRPC code generated from protos/ (Dockerfiles and local codegen)
 generated/
+
+# AWS CDK (infra/): synth output, and the local context file that holds account-specific values
+# (certificate ARNs, domains, identity provider URLs, VPC lookups). Never commit them: this
+# repository is public.
+cdk.out/
+cdk.context.json

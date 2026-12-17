@@ -24,6 +24,11 @@ def _to_proto(query: SimpleQueryDTO) -> pb2.SimpleQuery:
         query=query.query,
         label=pb2.QueryLabel.Value(f"QUERY_LABEL_{query.label.value.upper()}"),
         language=query.language,
+        topic=query.topic,
+        needs_reasoning=query.needs_reasoning,
+        reasoning_hints=[pb2.ReasoningHint.Value(f"REASONING_HINT_{h.value.upper()}") for h in query.reasoning_hints],
+        faq_id=query.faq_id,
+        faq_question=query.faq_question,
     )
 
 
@@ -40,4 +45,6 @@ class QueryTranslatorServicer(pb2_grpc.QueryTranslatorServiceServicer):  # type:
             model=response.model,
             fallback_used=response.fallback_used,
             prompt_version=response.prompt_version,
+            scope_version=response.scope_version,
+            faq_version=response.faq_version,
         )

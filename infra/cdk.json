@@ -1,0 +1,8 @@
+{
+  "app": "python app.py",
+  "requireApproval": "broadening",
+  "context": {
+    "stage": "dev",
+    "@aws-cdk/core:defaultCrossStackReferences": "strong"
+  }
+}

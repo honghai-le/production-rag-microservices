@@ -2,7 +2,8 @@ syntax = "proto3";
 
 package rag.query_translator.v1;
 
-// Turns one (masked) user message into a short list of simple, labelled queries.
+// Turns one (masked) user message into a short list of simple, labelled queries: label, topic,
+// whether routing needs a closer look, and the approved FAQ entry that answers it, if any.
 service QueryTranslatorService {
   rpc Translate(TranslateRequest) returns (TranslateResponse);
 }
@@ -15,6 +16,16 @@ enum QueryLabel {
   QUERY_LABEL_OUT_OF_SCOPE = 4;
   QUERY_LABEL_UNCLEAR = 5;
   QUERY_LABEL_NEEDS_HUMAN = 6;
+}
+
+// Why a query needs ms-routing's reasoning tier.
+enum ReasoningHint {
+  REASONING_HINT_UNSPECIFIED = 0;
+  REASONING_HINT_AMBIGUOUS = 1;
+  REASONING_HINT_MULTIPLE_INTENTS = 2;
+  REASONING_HINT_BORDERLINE_SCOPE = 3;
+  REASONING_HINT_SENSITIVE_TOPIC = 4;
+  REASONING_HINT_DEPENDS_ON_HISTORY = 5;
 }
 
 message Turn {
@@ -38,6 +49,15 @@ message SimpleQuery {
   QueryLabel label = 2;
   // BCP 47 tag, e.g. "en".
   optional string language = 3;
+  // A topic id of config/scope.yaml, or "other" when none fits.
+  string topic = 4;
+  // True when the label and topic do not settle the route: ms-routing's reasoning tier decides.
+  bool needs_reasoning = 5;
+  repeated ReasoningHint reasoning_hints = 6;
+  // UUID of the approved FAQ entry that answers the whole query. Only on KNOWLEDGE_QUESTION.
+  optional string faq_id = 7;
+  // The FAQ entry's question (never its answer), so ms-routing's reasoning tier can judge the fit.
+  optional string faq_question = 8;
 }
 
 message TranslateResponse {
@@ -46,4 +66,7 @@ message TranslateResponse {
   // True when the model failed and the message came back as one UNCLEAR query.
   bool fallback_used = 3;
   string prompt_version = 4;
+  // Versions of config/scope.yaml and config/faq.yaml the answer was made with.
+  string scope_version = 5;
+  string faq_version = 6;
 }

@@ -1,3 +1,4 @@
-from .policy_source import PolicySourcePort
+from .config_sources import PolicySourcePort, ScopeSourcePort
+from .reasoner import ReasonerPort, ReasoningRequest, ReasoningResult
 
-__all__ = ["PolicySourcePort"]
+__all__ = ["PolicySourcePort", "ReasonerPort", "ReasoningRequest", "ReasoningResult", "ScopeSourcePort"]

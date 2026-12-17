@@ -6,13 +6,13 @@ package rag.guardrail.v1;
 // Callers fail closed: any status other than OK counts as blocked.
 service GuardrailService {
   // Bedrock Guardrails on the raw message (prompt attack, jailbreak, denied topics).
-  // If allowed, Presidio swaps personal data for reversible tokens.
+  // If allowed, Presidio replaces personal data with reversible placeholder tokens.
   rpc CheckInput(CheckInputRequest) returns (CheckInputResponse);
 
   // Every sentence a model writes, before it is sent: Bedrock Guardrails plus a personal-data leak check.
   rpc CheckOutput(CheckOutputRequest) returns (CheckOutputResponse);
 
-  // Puts back only the token values this user may see.
+  // Restores only the tokens whose entity types this user is allowed to see.
   rpc Unmask(UnmaskRequest) returns (UnmaskResponse);
 
   // Documents and chat attachments: hidden instructions and a personal-data report.
@@ -53,7 +53,7 @@ message CheckOutputResponse {
 message UnmaskRequest {
   string interaction_id = 1;
   string text = 2;
-  // Entity types this user may see, e.g. "PERSON".
+  // Entity types this user is allowed to see, e.g. "PERSON".
   repeated string allowed_types = 3;
 }
 

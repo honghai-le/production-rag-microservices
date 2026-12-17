@@ -74,7 +74,7 @@ Errors share one JSON shape, `{"error": {"code", "message", "detail", "path", "r
 | CheckContent | `handler.check_content` → ms-guardrail `ScanContent` (gRPC) | Hidden instructions or disallowed personal data stop the document here |
 | Chunk | ms-chunking | `chunks.jsonl` |
 | Embed | ms-embedder | `embeddings.jsonl` |
-| Index | `handler.index_chunks` | Chunks in OpenSearch with status `staging`, which serving never reads |
+| Index | `handler.index_chunks` | Chunks in OpenSearch with status `staging`, filtered out of every chatbot search |
 | MarkStaging | `handler.mark_staging` | Status `staging`, and a `document.staging` event for reviewers |
 | MarkFailed | `handler.mark_failed` | Status `failed`, with the reason |
 
@@ -150,7 +150,6 @@ server.py                    local run of the REST API (uvicorn)
 api_handler.py               Lambda entry of the REST API: Mangum(create_app())
 handler.py                   Lambda entries: scan_result and one per workflow step
 statemachine/ingestion.asl.json
-build.sh                     generates the gRPC code and builds the Lambda package into build/
 src/
 ├── configs/settings.py
 ├── domains/                 document models, status transitions, artifact paths, canonical document, index documents
@@ -173,17 +172,18 @@ src/
     ├── clients.py           AWS and database clients, built once per Lambda container
     ├── apis/                FastAPI app: routes, models, dependencies (JWT claims, roles), exception handlers
     └── lambdas/             event models and handlers for the scan result and the workflow steps
-generated/                   gRPC code generated from protos/ (not committed)
+generated/                   gRPC code generated from protos/ for local runs (not committed)
 tests/                       api/, lambdas/, unit/
 ```
 
 ## Build and deploy
 
 ```bash
-./build.sh                   # protoc into generated/, pip install for arm64 / Python 3.13 into build/
-sam deploy --guided          # template.yaml: CodeUri is build/
+cd infra && cdk deploy rag-ingestion     # also deploys platform, parser, ocr, chunking, embedder and guardrail if they changed
 ```
 
-Everything is deployed with AWS SAM ([`template.yaml`](template.yaml)): the HTTP API, the Lambda functions, the state machine and the event bus. The template takes the ms-parser, ms-ocr, ms-chunking and ms-embedder functions as ARN parameters, and ms-guardrail as `GuardrailTarget` (the internal ALB's `host:443`).
+The stack is `rag-ingestion` in the CDK app under [`infra/`](../infra/README.md). It holds the HTTP API, the landing and quarantine buckets with the malware scan, the Lambda functions, the state machine and the event bus. The raw and derived buckets are in `rag-platform`, because the processing Lambdas use them too.
+
+Every function uses the same zip. CDK builds it in the Lambda Python 3.13 image for arm64. The zip holds `requirements.txt`, `handler.py`, `api_handler.py`, `src/` and the ms-guardrail client code generated from `protos/`. The state machine definition gets the ARNs of the ms-parser, ms-ocr, ms-chunking and ms-embedder functions from their stacks. `GUARDRAIL_TARGET` is `<guardrail_scan_host>:443`, a name on the certificate that points at ms-guardrail's internal ALB.
 
 The Lambda functions run in the VPC, so they need VPC endpoints (or a NAT gateway) for S3, Secrets Manager, Step Functions and EventBridge.

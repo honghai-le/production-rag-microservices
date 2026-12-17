@@ -1,0 +1,4 @@
+# AWS CDK v2 for Python. The CLI is separate: npm install -g aws-cdk (same major version).
+# TODO: pin both to the versions of the first successful synth.
+aws-cdk-lib>=2.200.0,<3
+constructs>=10.4.0,<11

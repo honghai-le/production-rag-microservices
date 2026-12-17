@@ -36,6 +36,21 @@ class Settings(BaseSettings):
     REQUEST_TIMEOUT_SECONDS: float = Field(default=10.0, description="Timeout of one Bedrock call.")
     MAX_RETRIES: int = Field(default=2, description="SDK retries on throttling and 5xx.")
 
+    SCOPE_SOURCE: Literal["file", "appconfig"] = Field(
+        default="file",
+        description="Where the assistant scope comes from: the bundled config/scope.yaml or AWS AppConfig.",
+    )
+    SCOPE_FILE: str = Field(default="config/scope.yaml", description="Scope file when SCOPE_SOURCE=file.")
+    APPCONFIG_APPLICATION: str = Field(default="rag", description="AppConfig application.")
+    APPCONFIG_ENVIRONMENT: str = Field(default="dev", description="AppConfig environment.")
+    SCOPE_PROFILE: str = Field(default="assistant-scope", description="AppConfig profile of the scope.")
+    FAQ_SOURCE: Literal["file"] = Field(
+        default="file",
+        description="Where the FAQ comes from. Only the bundled config/faq.yaml for now; a database later.",
+    )
+    FAQ_FILE: str = Field(default="config/faq.yaml", description="FAQ file when FAQ_SOURCE=file.")
+    CONFIG_REFRESH_SECONDS: int = Field(default=60, description="How often the scope and the FAQ are reloaded.")
+
 
 @lru_cache()
 def get_settings() -> Settings:

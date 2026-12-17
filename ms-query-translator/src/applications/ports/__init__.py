@@ -1,3 +1,4 @@
+from .assistant_config import FaqSourcePort, ScopeSourcePort
 from .translation_model import (
     ConversationTurn,
     LabeledQuery,
@@ -8,7 +9,9 @@ from .translation_model import (
 
 __all__ = [
     "ConversationTurn",
+    "FaqSourcePort",
     "LabeledQuery",
+    "ScopeSourcePort",
     "TranslationModelPort",
     "TranslationModelRequest",
     "TranslationModelResponse",

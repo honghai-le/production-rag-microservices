@@ -10,9 +10,9 @@ This is an internal gRPC service. Users never call it. The contract is [`rag.gua
 
 | RPC | Called by | What it does |
 |---|---|---|
-| `CheckInput` | ms-chatbot, first step | Runs Bedrock Guardrails on the **raw** message (prompt attack, jailbreak, denied topics). If the message is allowed, Presidio swaps personal data for reversible tokens and returns the masked text. |
+| `CheckInput` | ms-chatbot, first step | Runs Bedrock Guardrails on the **raw** message (prompt attack, jailbreak, denied topics). If the message is allowed, Presidio replaces each piece of personal data with a reversible placeholder token and returns the masked text. |
 | `CheckOutput` | ms-chatbot, every sentence | Runs Bedrock Guardrails on the output text and checks that no unmasked personal data leaks. |
-| `Unmask` | ms-chatbot, before sending a sentence | Puts back only the token values this user may see. |
+| `Unmask` | ms-chatbot, before sending a sentence | Restores only the tokens whose entity types this user is allowed to see. |
 | `ScanContent` | ms-ingestion `CheckContent` step, chat attachments | Looks for hidden instructions inside a document and reports personal data. |
 
 ```bash
@@ -29,7 +29,7 @@ Errors come back as gRPC status codes, with the service's own code in the `error
 ## Rules
 
 - **The attack check runs first.** Bedrock Guardrails reads the raw text before anything else does.
-- **Only masked text goes on.** Models, caches and logs see tokens like `<PERSON_1>`, never the value itself.
+- **Only masked text goes on.** Every downstream model call, cache entry and log line holds a token such as `<PERSON_1>`, not the real value.
 - **Tokens can be reversed.** Token values are kept in a vault keyed by `interaction_id`, with a TTL.
 - **It fails closed.** If Bedrock Guardrails or Presidio fails, the call returns `UNAVAILABLE`, and callers treat any status other than `OK` as blocked.
 - **Long documents are split.** `ScanContent` splits text longer than `MAX_TEXT_CHARS` into pieces and merges the verdicts. Any blocked piece blocks the document.
@@ -92,7 +92,7 @@ docker run --env-file ms-guardrail/.env.example -p 50051:50051 ms-guardrail
 grpcurl -plaintext localhost:50051 grpc.health.v1.Health/Check
 ```
 
-The service runs on ECS Fargate ([`Dockerfile`](Dockerfile), [`template.yaml`](template.yaml)). The image downloads the spaCy model at build time.
+The service runs on ECS Fargate ([`Dockerfile`](Dockerfile)). The image downloads the spaCy model at build time. The stack is `rag-guardrail` in the CDK app under [`infra/`](../infra/README.md): `cd infra && cdk deploy rag-guardrail`.
 
 - **ms-chatbot** reaches it through ECS Service Connect as `guardrail:50051`.
-- **The ingestion Lambdas** cannot resolve Service Connect names. They reach it through the shared internal ALB on HTTPS, using a gRPC target group whose listener rule forwards only `/rag.guardrail.v1.GuardrailService/ScanContent`. The ALB health check calls `grpc.health.v1.Health/Check` and expects gRPC code `0`.
+- **The ingestion Lambdas** cannot resolve Service Connect names. They reach it on HTTPS through an internal ALB in the same stack, using a gRPC target group whose listener rule forwards only `/rag.guardrail.v1.GuardrailService/ScanContent`. The ALB health check calls `grpc.health.v1.Health/Check` and expects gRPC code `0`.

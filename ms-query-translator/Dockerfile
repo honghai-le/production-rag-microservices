@@ -27,6 +27,8 @@ RUN pip install --no-cache-dir --timeout=200 -r requirements.txt
 COPY --from=protos /generated/ ./generated/
 COPY ms-query-translator/server.py ./server.py
 COPY ms-query-translator/src/ ./src/
+# Scope and FAQ shared with the other services (SCOPE_FILE, FAQ_FILE).
+COPY config/ ./config/
 RUN chown -R app:app /app
 
 USER app

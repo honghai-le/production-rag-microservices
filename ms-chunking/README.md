@@ -22,7 +22,7 @@ Every chunk:
 
 Optional **parent-child mode** (`PARENT_CHILD=true`): small chunks (around 200 tokens) are searched, and their parent section (up to `PARENT_MAX_TOKENS`) is what the answer model reads.
 
-Why these numbers: the defaults are starting points. Each change runs the golden set in ms-validator (retrieval recall and answer faithfulness) before release.
+Why these numbers: the defaults are starting points. Before a new value is released, ms-validator scores it on the golden set (retrieval recall and answer faithfulness).
 
 ## Contract
 
@@ -78,8 +78,8 @@ tests/                       lambdas/, unit/
 
 ## Deploy
 
-AWS SAM, zip package, `Handler: handler.handler` ([`template.yaml`](template.yaml)):
+The stack is `rag-chunking` in the CDK app under [`infra/`](../infra/README.md). It builds the zip in the Lambda Python 3.13 image for arm64 (`requirements.txt`, `handler.py`, `src/`), and the handler is `handler.handler`:
 
 ```bash
-sam build --use-container && sam deploy --guided
+cd infra && cdk deploy rag-chunking
 ```

@@ -1,16 +1,18 @@
 # Architecture notes
 
-How the ten services connect: who calls whom, over which protocol, what each one owns, and the contracts between them. The [root README](../README.md) explains the design. Each service README has its own contract and configuration.
+How the eleven services connect: who calls whom, over which protocol, what each one owns, and the contracts between them. The [root README](../README.md) explains the design. Each service README has its own contract and configuration.
 
 ## Transport
 
 | Where | Protocol | Why |
 |---|---|---|
 | **Edge:** users and the admin UI | **REST + SSE** over HTTPS | Works in every browser and through every proxy. A chat answer streams back on the same request. |
-| **Internal, ECS to ECS:** ms-chatbot → guardrail, query-translator, routing, validator | **gRPC** over ECS Service Connect | Typed contracts in [`protos/`](../protos), a deadline on every call, one long-lived HTTP/2 connection per service |
+| **Edge:** agents in other projects → ms-retriever | **MCP** (streamable HTTP) with OAuth bearer tokens | Any MCP client can search the knowledge base with the same access rules, without going through the chatbot |
+| **Internal, ECS to ECS:** ms-chatbot → guardrail, query-translator, routing, retriever, validator | **gRPC** over ECS Service Connect | Typed contracts in [`protos/`](../protos), a deadline on every call, one long-lived HTTP/2 connection per service |
 | **Internal, Lambda to ECS:** ms-ingestion `CheckContent` → ms-guardrail | **gRPC** through the internal ALB (HTTPS listener, gRPC target group) | Lambda cannot resolve Service Connect names |
-| **Internal, to a Lambda:** ms-chatbot → ms-embedder; the workflow → every step | **Lambda invoke** with a JSON event (boto3, Step Functions) | No server to run, and the event is the contract |
+| **Internal, to a Lambda:** ms-retriever → ms-embedder; the workflow → every step | **Lambda invoke** with a JSON event (boto3, Step Functions) | No server to run, and the event is the contract |
 | **Fan-out** | EventBridge `document.*` events | Listeners can be added without changing ingestion |
+| **To the case system** | EventBridge `HandoffRequested` events | The case system is outside this repository; ms-chatbot only publishes |
 
 gRPC does not make an answer much faster, because the model calls take seconds and a REST hop inside the VPC takes milliseconds. What it gives is the rest: contracts that are checked at build time, deadlines that travel with the call, many calls multiplexed over one connection, and streaming if it is ever needed.
 
@@ -28,12 +30,13 @@ It also has costs:
 | [ms-guardrail](../ms-guardrail) | ECS Fargate | `guardrail:50051` (Service Connect); internal ALB for `ScanContent` | ms-chatbot, ms-ingestion |
 | [ms-query-translator](../ms-query-translator) | ECS Fargate | `query-translator:50051` | ms-chatbot |
 | [ms-routing](../ms-routing) | ECS Fargate | `routing:50051` | ms-chatbot |
+| [ms-retriever](../ms-retriever) | ECS Fargate: a gRPC service and an MCP service, one image | `retriever:50051`; `https://<mcp-host>/mcp` (MCP) | ms-chatbot; agents (OAuth) |
 | [ms-validator](../ms-validator) | ECS Fargate, plus a CI job and a scheduled task | `validator:50051` | ms-chatbot, CI |
-| [ms-embedder](../ms-embedder) | Lambda (zip) | `${Stage}-ms-embedder` | ms-chatbot (queries), ingestion workflow (chunks) |
+| [ms-embedder](../ms-embedder) | Lambda (zip) | `<stage>-ms-embedder` | ms-retriever (queries), ingestion workflow (chunks) |
 | [ms-ingestion](../ms-ingestion) | HTTP API + Lambda, Step Functions | `https://<api-host>/api/v1/uploads` (REST) | Admin UI (JWT), GuardDuty scan events |
-| [ms-parser](../ms-parser) | Lambda (container image) | `${Stage}-ms-parser` | Ingestion workflow |
-| [ms-ocr](../ms-ocr) | Lambda (zip) | `${Stage}-ms-ocr` | Ingestion workflow |
-| [ms-chunking](../ms-chunking) | Lambda (zip) | `${Stage}-ms-chunking` | Ingestion workflow |
+| [ms-parser](../ms-parser) | Lambda (container image) | `<stage>-ms-parser` | Ingestion workflow |
+| [ms-ocr](../ms-ocr) | Lambda (zip) | `<stage>-ms-ocr` | Ingestion workflow |
+| [ms-chunking](../ms-chunking) | Lambda (zip) | `<stage>-ms-chunking` | Ingestion workflow |
 
 ## Calls
 
@@ -42,13 +45,15 @@ It also has costs:
 | Step | Caller → callee | Call | Deadline | On failure |
 |---|---|---|---|---|
 | 1 | chatbot → guardrail | gRPC `CheckInput` | 5 s | Fail closed: `safety_check_unavailable` error event, no answer |
-| 2 | chatbot → query-translator | gRPC `Translate` | 5 s | Retryable error event. Inside the translator, a model failure becomes one `unclear` query |
-| 3 | chatbot → routing | gRPC `Route` | 5 s | Hand off. Inside routing, the last good policy is kept |
-| 4 | chatbot → embedder | `lambda:invoke` `{"input_type": "search_query", "texts": [...]}` | SDK timeout | Retryable error event |
-| 5 | chatbot → OpenSearch | BM25 + k-NN on alias `knowledge-live`, with the access filter inside both | | Retryable error event |
-| 6 | chatbot → Bedrock | Cohere Rerank, then Claude (streamed) | `ANSWER_TIMEOUT_SECONDS` | Retryable error event. A model refusal retracts the answer |
+| 2 | chatbot → query-translator | gRPC `Translate` | 5 s | Retryable error event. Inside the translator, a model failure becomes one `unclear` query for routing's reasoning tier |
+| 3 | chatbot → retriever | gRPC `Retrieve` for each knowledge question without an FAQ match, started at once | 10 s | Dropped: the search runs again if routing asks for it |
+| 4 | chatbot → routing | gRPC `Route` | 12 s, above routing's own 8 s reasoning timeout | Fail closed: the turn goes to a person. Inside routing, a failed reasoning call leaves tier 1's decision, marked degraded |
+| 5 | chatbot → retriever | gRPC `Retrieve` with routing's search queries (or the result of step 3), or `GetFaqAnswer` | 10 s | Retryable error event. An FAQ entry that is gone falls back to a search |
+| 5a | retriever → embedder, OpenSearch, Bedrock | `lambda:invoke` `{"input_type": "search_query", ...}`, then BM25 + k-NN on alias `knowledge-live` with the access filter inside both, then Cohere Rerank | inside the 10 s | `UNAVAILABLE` to ms-chatbot |
+| 6 | chatbot → Bedrock | Claude (streamed) | `ANSWER_TIMEOUT_SECONDS` | Retryable error event. A model refusal retracts the answer |
 | 7 | chatbot → guardrail, validator | gRPC `CheckOutput` and `CheckSentence` in parallel, then `Unmask`, per sentence | 5 s | Fail closed: the stream stops and the answer is retracted |
 | 8 | chatbot → validator | gRPC `CheckAnswer` | 30 s | Fail closed: the answer is retracted and replaced with a not-enough-evidence message |
+| 9 | chatbot → EventBridge | `PutEvents` `HandoffRequested`, at most one per turn | SDK timeout | Retryable error event: a handoff is never reported as done when it was not published |
 
 Every stream ends with a `done` event, whatever happened before it. gRPC clients retry `UNAVAILABLE` only, at most 3 attempts, inside the deadline. Every call carries the interaction id in the `x-request-id` metadata.
 
@@ -69,12 +74,15 @@ All artifacts of one version live under `s3://<derived>/<document_id>/<version>/
 
 | Contract | Producer | Consumers |
 |---|---|---|
-| [gRPC services](../protos) (`rag.<service>.v1`) | ms-guardrail, ms-query-translator, ms-routing, ms-validator | ms-chatbot, ms-ingestion |
+| [gRPC services](../protos) (`rag.<service>.v1`) | ms-guardrail, ms-query-translator, ms-routing, ms-retriever, ms-validator | ms-chatbot, ms-ingestion |
+| MCP tools `search_knowledge`, `get_faq_answer` | ms-retriever, [`src/presenters/mcp/`](../ms-retriever/src/presenters/mcp) | Agents in other projects |
+| [Scope and FAQ](../config) | `config/`, changed by pull request | ms-query-translator, ms-routing, ms-retriever |
+| `HandoffRequested` event | ms-chatbot, [`src/infrastructures/cases/`](../ms-chatbot/src/infrastructures/cases) | The case system |
 | [Canonical document](contracts/canonical-document.schema.json) | ms-ingestion (normalize step, from the ms-parser and ms-ocr output) | ms-chunking, ms-guardrail scan |
 | [Chunk](contracts/chunk.schema.json) | ms-chunking | ms-embedder, ms-ingestion (index step) |
-| [Index mapping](../ms-ingestion/src/infrastructures/search/index_mapping.json) | ms-ingestion | ms-chatbot (search) |
+| [Index mapping](../ms-ingestion/src/infrastructures/search/index_mapping.json) | ms-ingestion | ms-retriever (search) |
 | REST models | ms-chatbot and ms-ingestion, `src/presenters/apis/models/` (OpenAPI at `/docs`) | The web app, the admin UI, ms-validator's evaluation run |
-| Lambda events | Each Lambda service, `src/presenters/lambdas/models/` and the README's Contract section | ms-ingestion state machine, ms-chatbot |
+| Lambda events | Each Lambda service, `src/presenters/lambdas/models/` and the README's Contract section | ms-ingestion state machine, ms-retriever |
 
 A breaking change gets a new version, and both versions are served until every consumer has moved:
 
@@ -89,14 +97,17 @@ Services never share a database. Each store has one owner, and only the owner wr
 | Store | Owner | Others |
 |---|---|---|
 | S3 buckets: landing, quarantine, raw, derived | ms-ingestion | The Lambda steps read and write `derived` |
-| OpenSearch index and the aliases `knowledge-write`, `knowledge-live` | ms-ingestion | ms-chatbot reads `knowledge-live` only |
+| OpenSearch index and the aliases `knowledge-write`, `knowledge-live` | ms-ingestion | ms-retriever reads `knowledge-live` only |
 | DocumentDB `ingestion` (uploads, versions) | ms-ingestion | |
-| DocumentDB `chatbot` (interactions, events, answer cache) | ms-chatbot | |
+| DocumentDB `chatbot` (interactions, events, conversation state, answer cache) | ms-chatbot | |
 | DocumentDB `guardrail` (PII tokens, with a TTL) | ms-guardrail | |
 | DynamoDB embedding cache | ms-embedder | |
-| AppConfig routing policy | ms-routing | |
+| AppConfig routing policy (`routing-policy`) | ms-routing | |
+| AppConfig assistant scope (`assistant-scope`), from `config/scope.yaml` | `config/` | ms-query-translator and ms-routing read it |
+| FAQ, `config/faq.yaml` for now, a database later | `config/` | ms-retriever serves the answers; ms-query-translator reads the questions only |
 | SQS review queue, golden set | ms-validator | |
-| EventBridge bus `rag-${Stage}` | ms-ingestion publishes `document.*` | ms-chatbot (cache), alarms |
+| EventBridge bus `rag-<stage>` | ms-ingestion publishes `document.*` | ms-chatbot (cache), alarms |
+| EventBridge bus `rag-<stage>-cases` | ms-chatbot publishes `HandoffRequested` | The case system |
 
 ## Conventions in every service
 
@@ -113,7 +124,7 @@ src/
 │   ├── use_cases/           one class per use case, with an execute() method
 │   └── errors.py            ApplicationError(message, detail, cause) and its subclasses
 ├── infrastructures/<kind>/  adapters that implement the ports: Bedrock, S3, DocumentDB, OpenSearch, gRPC clients
-└── presenters/              apis/ (FastAPI), grpc/ (servicers) or lambdas/ (handlers)
+└── presenters/              apis/ (FastAPI), grpc/ (servicers), mcp/ or lambdas/ (handlers)
 tests/                       api/ | grpc/ | lambdas/, and unit/ mirroring src/
 ```
 
@@ -141,7 +152,7 @@ tests/                       api/ | grpc/ | lambdas/, and unit/ mirroring src/
 
 These are marked `TODO` in the code. They are the places most likely to be wrong in a template.
 
-- **Anthropic SDK:** the Bedrock Mantle clients in `anthropic[bedrock]==0.125.0` (import path, arguments), and the IAM resource ARN format for `bedrock-mantle:CreateInference`. The templates use `Resource: "*"` for now.
+- **Anthropic SDK:** the Bedrock Mantle clients in `anthropic[bedrock]==0.125.0` (import path, arguments), and the IAM resource ARN format for `bedrock-mantle:CreateInference`. The CDK stacks use `Resource: "*"` for now.
 - **Cohere on Bedrock:** the request and response bodies of Cohere Embed v4 (text, image and mixed inputs) and of Cohere Rerank 3.5.
 - **Async database clients:** pymongo's `AsyncMongoClient` with DocumentDB, and `opensearch-py`'s `AsyncOpenSearch` with SigV4 signing.
 - **gRPC through the ALB:**
@@ -156,10 +167,13 @@ These are marked `TODO` in the code. They are the places most likely to be wrong
   - the `pypdfium2` 5.x render API;
   - LibreOffice in the ms-parser container image (version, download source, shared libraries).
 - **Refusals:** a client-side fallback when Claude refuses (server-side fallbacks are not offered on Bedrock).
+- **MCP:** the streamable HTTP transport and the OAuth resource-server settings of the `mcp` SDK behind an ALB.
+- **CDK:** the Lambda bundling commands (they need Docker), and the role policy of the GuardDuty protection plan.
 
 Not templated yet:
 
 - the scheduled refresh job;
 - the ms-chatbot consumer that clears cached answers on `document.live`;
 - the one-off script that creates the index and its aliases;
-- the shared infrastructure stack: VPC and endpoints, ECS cluster, Service Connect namespace, the two ALBs, DocumentDB, the OpenSearch domain.
+- DocumentDB and the OpenSearch domain: the CDK app takes their addresses as context values ([`infra/`](../infra/README.md));
+- in `rag-platform`: WAF on the public load balancer, VPC interface endpoints, and the private DNS record of the guardrail scan listener.

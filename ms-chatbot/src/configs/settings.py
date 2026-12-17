@@ -25,27 +25,38 @@ class Settings(BaseSettings):
         description="Origins of the web app (JSON list). Credentials are allowed, so never use ['*'].",
     )
     SSE_PING_SECONDS: int = Field(default=15, description="Keep-alive comment interval on SSE streams.")
-    AWS_REGION: str = Field(default="us-east-1", description="Region of Bedrock, Lambda and OpenSearch.")
+    AWS_REGION: str = Field(default="us-east-1", description="Region of Bedrock, EventBridge and Secrets Manager.")
 
     # Internal services over gRPC (ECS Service Connect names).
     GUARDRAIL_TARGET: str = Field(default="guardrail:50051", description="ms-guardrail gRPC address.")
     QUERY_TRANSLATOR_TARGET: str = Field(default="query-translator:50051", description="ms-query-translator.")
     ROUTING_TARGET: str = Field(default="routing:50051", description="ms-routing gRPC address.")
+    RETRIEVER_TARGET: str = Field(default="retriever:50051", description="ms-retriever gRPC address.")
     VALIDATOR_TARGET: str = Field(default="validator:50051", description="ms-validator gRPC address.")
     GRPC_TIMEOUT_SECONDS: float = Field(default=5.0, description="Deadline of one internal gRPC call.")
+    ROUTING_TIMEOUT_SECONDS: float = Field(
+        default=12.0,
+        description="Deadline of ms-routing Route. Above its reasoning timeout, so a slow model degrades there.",
+    )
+    RETRIEVE_TIMEOUT_SECONDS: float = Field(
+        default=10.0, description="Deadline of ms-retriever Retrieve (embed, search and rerank)."
+    )
     CHECK_ANSWER_TIMEOUT_SECONDS: float = Field(
         default=30.0, description="Deadline of ms-validator CheckAnswer, which calls a judge model."
     )
     GRPC_MAX_MESSAGE_BYTES: int = Field(default=4 * 1024 * 1024, description="Largest gRPC message.")
 
-    # Retrieval
-    EMBEDDER_FUNCTION_NAME: str = Field(description="ms-embedder Lambda, invoked with input_type search_query.")
-    OPENSEARCH_HOST: str = Field(description="OpenSearch domain endpoint, without https://.")
-    OPENSEARCH_INDEX_ALIAS: str = Field(default="knowledge-live", description="Alias of the live index.")
-    RERANK_MODEL_ID: str = Field(default="cohere.rerank-v3-5:0", description="Reranker on Bedrock.")
-    CANDIDATES_PER_QUERY: int = Field(default=40, description="Hits per search before fusion.")
-    RERANK_TOP_N: int = Field(default=8, description="Passages given to the answer model.")
-    MIN_RERANK_SCORE: float = Field(default=0.3, description="Below this, the evidence is not sufficient.")
+    # Retrieval (ms-retriever does the search; these are this service's asks)
+    RETRIEVE_TOP_N: int = Field(default=8, description="Passages given to the answer model for one query.")
+    SPECULATIVE_SEARCH: bool = Field(
+        default=True, description="Search knowledge questions while ms-routing decides; discarded unless SEARCH."
+    )
+
+    # Handoff
+    CASE_EVENT_BUS: str = Field(description="EventBridge bus that receives HandoffRequested events.")
+    DEFAULT_HANDOFF_QUEUE: str = Field(
+        default="general", description="Queue of a handoff the routing policy did not set (routing unavailable)."
+    )
 
     # Generation
     ANSWER_MODEL_ID: str = Field(default="anthropic.claude-opus-5-5", description="Claude model on Bedrock.")

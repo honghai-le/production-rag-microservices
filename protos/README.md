@@ -7,6 +7,7 @@ gRPC contracts between the services. Users never call these: they reach `ms-chat
 | [`rag/guardrail/v1`](rag/guardrail/v1/guardrail.proto) | ms-guardrail | ms-chatbot (Service Connect), ms-ingestion Lambdas (internal load balancer) |
 | [`rag/query_translator/v1`](rag/query_translator/v1/query_translator.proto) | ms-query-translator | ms-chatbot |
 | [`rag/routing/v1`](rag/routing/v1/routing.proto) | ms-routing | ms-chatbot |
+| [`rag/retriever/v1`](rag/retriever/v1/retriever.proto) | ms-retriever | ms-chatbot (agents use its MCP presenter instead) |
 | [`rag/validator/v1`](rag/validator/v1/validator.proto) | ms-validator | ms-chatbot |
 
 The Lambda services (ms-ocr, ms-parser, ms-chunking, ms-embedder) have no `.proto`: Step Functions and the AWS SDK invoke them with JSON events. Their contracts are in each service's README and in [`docs/contracts/`](../docs/contracts).

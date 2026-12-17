@@ -29,6 +29,8 @@ COPY ms-routing/server.py ./server.py
 COPY ms-routing/src/ ./src/
 # Bundled policy: used when POLICY_SOURCE=file, and the reviewed source of the AppConfig profile.
 COPY ms-routing/policy/ ./policy/
+# Scope shared with the other services (SCOPE_FILE).
+COPY config/ ./config/
 RUN chown -R app:app /app
 
 USER app

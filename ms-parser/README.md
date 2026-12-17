@@ -79,8 +79,8 @@ tests/                       lambdas/, unit/
 
 ## Deploy
 
-AWS SAM with a Lambda container image, because LibreOffice does not fit in a zip ([`Dockerfile`](Dockerfile), [`template.yaml`](template.yaml)). The image's `CMD` is `handler.handler`.
+A Lambda container image, because LibreOffice does not fit in a zip ([`Dockerfile`](Dockerfile)). The image's `CMD` is `handler.handler`. The stack is `rag-parser` in the CDK app under [`infra/`](../infra/README.md):
 
 ```bash
-sam build && sam deploy --guided
+cd infra && cdk deploy rag-parser
 ```

@@ -10,7 +10,7 @@ from anthropic.lib.bedrock import AsyncAnthropicBedrockMantle
 
 from src.applications.errors import AnswerRefusedError, ModelProviderError
 from src.domains import Passage, Turn
-from src.domains.prompts import ANSWER_SYSTEM_PROMPT, render_passages
+from src.domains.prompts import ANSWER_SYSTEM_PROMPT, render_not_found, render_passages
 
 
 class ClaudeAnswerModel:
@@ -27,12 +27,16 @@ class ClaudeAnswerModel:
         return self._model_id
 
     async def stream_answer(
-        self, question: str, passages: Sequence[Passage], history: Sequence[Turn]
+        self,
+        question: str,
+        passages: Sequence[Passage],
+        history: Sequence[Turn],
+        *,
+        not_found: Sequence[str] = (),
     ) -> AsyncIterator[str]:
         messages: list[dict[str, Any]] = [{"role": t.role, "content": t.content} for t in history]
-        messages.append(
-            {"role": "user", "content": f"{render_passages(passages)}\n<question>\n{question}\n</question>"}
-        )
+        content = f"{render_passages(passages)}\n{render_not_found(not_found)}<question>\n{question}\n</question>"
+        messages.append({"role": "user", "content": content})
         try:
             async with self._client.messages.stream(
                 model=self._model_id,

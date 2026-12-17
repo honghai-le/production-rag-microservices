@@ -15,5 +15,5 @@ exclude = ["generated/"]
 
 [[tool.mypy.overrides]]
 # Libraries without type information.
-module = ["grpc.*", "grpc_health.*", "grpc_reflection.*", "rag.*"]
+module = ["grpc.*", "grpc_health.*", "grpc_reflection.*", "rag.*", "boto3.*", "botocore.*", "yaml.*"]
 ignore_missing_imports = true

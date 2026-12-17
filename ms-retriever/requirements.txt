@@ -1,0 +1,13 @@
+grpcio==1.80.1
+grpcio-health-checking==1.80.1
+grpcio-reflection==1.80.1
+protobuf==6.33.6
+pydantic==2.12.3
+pydantic-settings==2.10.1
+pyyaml==6.0.3
+boto3==1.42.97
+opensearch-py[async]==3.0.0
+# MCP presenter: MCPServer, streamable HTTP and OAuth resource-server support (Starlette comes with it).
+mcp==2.3.0
+uvicorn==0.38.0
+pyjwt[crypto]==2.15.1
