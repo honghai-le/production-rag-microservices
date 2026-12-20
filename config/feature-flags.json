@@ -1,0 +1,14 @@
+{
+  "version": "1",
+  "flags": {
+    "orchestrator_agent_planner": {
+      "name": "Orchestrator agent planner",
+      "description": "On: ms-orchestrator plans with the agent strategy (Sonnet, may check the knowledge base). Off: the single strategy (one Haiku call)."
+    }
+  },
+  "values": {
+    "orchestrator_agent_planner": {
+      "enabled": true
+    }
+  }
+}

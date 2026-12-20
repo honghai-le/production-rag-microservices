@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from datetime import date
 from typing import Any
@@ -10,11 +12,13 @@ import yaml
 
 from src.applications.errors import InvalidConfigError
 from src.domains import (
+    AGENT_PLANNER_FLAG,
     OTHER_TOPIC,
     Action,
     EmergencyStop,
     FaqCatalog,
     FaqEntry,
+    FeatureFlags,
     HandoffRules,
     Policy,
     Priority,
@@ -131,3 +135,23 @@ def parse_faq(text: str) -> FaqCatalog:
     if len(set(ids)) != len(ids):
         raise InvalidConfigError("FAQ ids must be unique.")
     return FaqCatalog(version=str(document["version"]), entries=tuple(entries))
+
+
+def parse_feature_flags(text: str) -> FeatureFlags:
+    """What AppConfig Data returns for a feature-flag profile: {"<flag>": {"enabled": true, ...}, ...}.
+
+    Not YAML and without a version field, unlike the other documents: the version is a hash of the
+    text. A flag that is missing, or not a boolean, is left unset, so the default applies.
+    """
+    try:
+        document = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise InvalidConfigError("The feature flags are not valid JSON.", cause=exc) from exc
+    if not isinstance(document, dict):
+        raise InvalidConfigError("The feature flags must be a mapping of flag names.")
+    flag = document.get(AGENT_PLANNER_FLAG)
+    enabled = flag.get("enabled") if isinstance(flag, dict) else None
+    return FeatureFlags(
+        version=hashlib.sha256(text.encode("utf-8")).hexdigest()[:12],
+        agent_planner=enabled if isinstance(enabled, bool) else None,
+    )

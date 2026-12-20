@@ -3,9 +3,9 @@
 The network, the ECS cluster and its Service Connect namespace, the security groups other stacks
 open ports to, the document buckets the ingestion Lambdas pass between them, the case event bus and
 the AppConfig profiles that ms-routing, ms-orchestrator, ms-query-translator and
-ms-site-interaction-mcp read. Also the public load balancer: a service stack adds a target group and
-a listener rule to it. Keeping the load balancer next to the security groups it opens ports to keeps
-those rules in one stack.
+ms-site-interaction-mcp read, with the feature flags. Also the public load balancer: a service stack
+adds a target group and a listener rule to it. Keeping the load balancer next to the security groups
+it opens ports to keeps those rules in one stack.
 """
 
 from __future__ import annotations
@@ -124,7 +124,9 @@ class PlatformStack(Stack):
         """Profiles routing-policy, assistant-scope and browser-sites, from the files the images also carry.
 
         Editing a profile in AppConfig changes behaviour without a new image; the next `cdk deploy`
-        puts the file version back, so make lasting changes in the file.
+        puts the file version back, so make lasting changes in the file. The feature-flags profile is
+        the exception: flags are meant to be switched in AppConfig, and the file holds their starting
+        values only.
         """
         self.appconfig_application_name = f"rag-{config.stage}"
         self.appconfig_environment_name = config.stage
@@ -160,6 +162,21 @@ class PlatformStack(Stack):
                 deployment_strategy=rollout,
                 # TODO: a JSON Schema validator per profile, so a bad edit is refused before rollout.
             )
+        # Switched in AppConfig, not in the file: ms-orchestrator reads orchestrator_agent_planner on every
+        # turn, so a strategy change needs no image and no restart. A deploy that changes the file rolls
+        # the file's values out again.
+        appconfig.HostedConfiguration(
+            self,
+            "FeatureFlags",
+            application=application,
+            name="feature-flags",
+            type=appconfig.ConfigurationType.FEATURE_FLAGS,
+            content=appconfig.ConfigurationContent.from_file(
+                str(REPO_ROOT / "config" / "feature-flags.json"), "application/json"
+            ),
+            deploy_to=[environment],
+            deployment_strategy=rollout,
+        )
         self.appconfig_application_arn = self.format_arn(
             service="appconfig", resource="application", resource_name=application.application_id
         )

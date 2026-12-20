@@ -22,10 +22,12 @@ class Versioned(Protocol):
 
 
 class RefreshingSource[T: Versioned]:
-    """Implements PolicySourcePort and ScopeSourcePort: reloads every refresh_seconds, keeps the last good value.
+    """Implements the config source ports: reloads every refresh_seconds, keeps the last good value.
 
     A reload that fails, or a new document that does not parse, is logged and the previous version
-    stays in force. Only the very first load may fail the caller (and with it the startup).
+    stays in force. While nothing has loaded yet, a failed load raises to its caller (the startup, for
+    the policy and the scope), and the next try waits refresh_seconds too, so an optional document that
+    is unavailable (the feature flags) does not cost an AppConfig call on every turn.
     """
 
     def __init__(
@@ -36,18 +38,22 @@ class RefreshingSource[T: Versioned]:
         self._name = name
         self._refresh_seconds = refresh_seconds
         self._value: T | None = None
-        self._loaded_at = 0.0
+        self._tried_at: float | None = None  # the last load, good or failed
         self._lock = asyncio.Lock()  # one reload at a time, however many calls arrive
 
     async def current(self) -> T | None:
-        if self._value is not None and time.monotonic() - self._loaded_at < self._refresh_seconds:
+        if self._fresh():
             return self._value
         async with self._lock:
-            if self._value is None or time.monotonic() - self._loaded_at >= self._refresh_seconds:
+            if not self._fresh():
                 await self._reload()
         return self._value
 
+    def _fresh(self) -> bool:
+        return self._tried_at is not None and time.monotonic() - self._tried_at < self._refresh_seconds
+
     async def _reload(self) -> None:
+        self._tried_at = time.monotonic()
         try:
             text = await self._loader.load()
             if text is not None:
@@ -59,4 +65,3 @@ class RefreshingSource[T: Versioned]:
             if self._value is None:
                 raise
             logger.exception("Reload of the %s failed, keeping version %s", self._name, self._value.version)
-        self._loaded_at = time.monotonic()

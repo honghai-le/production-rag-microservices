@@ -47,7 +47,7 @@ class ChatbotStack(Stack):
                 "RETRIEVER_TARGET": "retriever:50051",
                 "VALIDATOR_TARGET": "validator:50051",
                 "ROUTING_TIMEOUT_SECONDS": "12",
-                "ORCHESTRATOR_TIMEOUT_SECONDS": "15",
+                "ORCHESTRATOR_TIMEOUT_SECONDS": "30",
                 "RETRIEVE_TIMEOUT_SECONDS": "10",
                 "CASE_EVENT_BUS": platform.case_bus.event_bus_name,
                 "DEFAULT_HANDOFF_QUEUE": "general",

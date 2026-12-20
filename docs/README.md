@@ -8,7 +8,7 @@ How the thirteen services connect: who calls whom, over which protocol, what eac
 |---|---|---|
 | **Edge:** users and the admin UI | **REST + SSE** over HTTPS | Works in every browser and through every proxy. A chat answer streams back on the same request. |
 | **Edge:** agents in other projects → ms-retriever, ms-site-interaction-mcp | **MCP** (streamable HTTP) with OAuth bearer tokens | Any MCP client can search the knowledge base with the same access rules, without going through the chatbot |
-| **Internal, ECS to ECS:** ms-chatbot → guardrail, query-translator, routing or orchestrator, retriever, validator | **gRPC** over ECS Service Connect | Typed contracts in [`protos/`](../protos), a deadline on every call, one long-lived HTTP/2 connection per service |
+| **Internal, ECS to ECS:** ms-chatbot → guardrail, query-translator, routing or orchestrator, retriever, validator; ms-orchestrator → retriever | **gRPC** over ECS Service Connect | Typed contracts in [`protos/`](../protos), a deadline on every call, one long-lived HTTP/2 connection per service |
 | **Internal, Lambda to ECS:** ms-ingestion `CheckContent` → ms-guardrail | **gRPC** through the internal ALB (HTTPS listener, gRPC target group) | Lambda cannot resolve Service Connect names |
 | **Internal, to a Lambda:** ms-retriever → ms-embedder; the workflow → every step | **Lambda invoke** with a JSON event (boto3, Step Functions) | No server to run, and the event is the contract |
 | **To the browser:** ms-site-interaction-mcp → AgentCore Browser | **CDP** over a SigV4-signed WebSocket (Playwright `connect_over_cdp`) | No browser runs in the service's tasks; each session is an isolated managed browser in its own VPC |
@@ -32,7 +32,7 @@ It also has costs:
 | [ms-query-translator](../ms-query-translator) | ECS Fargate | `query-translator:50051` | ms-chatbot |
 | [ms-routing](../ms-routing) | ECS Fargate | `routing:50051` | ms-chatbot (split mode) |
 | [ms-orchestrator](../ms-orchestrator) | ECS Fargate | `orchestrator:50051` | ms-chatbot (orchestrator mode) |
-| [ms-retriever](../ms-retriever) | ECS Fargate: a gRPC service and an MCP service, one image | `retriever:50051`; `https://<mcp-host>/mcp` (MCP) | ms-chatbot; agents (OAuth) |
+| [ms-retriever](../ms-retriever) | ECS Fargate: a gRPC service and an MCP service, one image | `retriever:50051`; `https://<mcp-host>/mcp` (MCP) | ms-chatbot, ms-orchestrator (coverage lookups); agents (OAuth) |
 | [ms-validator](../ms-validator) | ECS Fargate, plus a CI job and a scheduled task | `validator:50051` | ms-chatbot, CI |
 | [ms-site-interaction-mcp](../ms-site-interaction-mcp) | ECS Fargate behind its own ALB; browsers in AgentCore Browser | `https://<browser-mcp-host>/mcp` (MCP) | Agents (OAuth) |
 | [ms-embedder](../ms-embedder) | Lambda (zip) | `<stage>-ms-embedder` | ms-retriever (queries), ingestion workflow (chunks) |
@@ -56,7 +56,8 @@ It also has costs:
 | 6 | chatbot → Bedrock | Claude (streamed) | `ANSWER_TIMEOUT_SECONDS` | Retryable error event. A model refusal retracts the answer |
 | 7 | chatbot → guardrail, validator | gRPC `CheckOutput` and `CheckSentence` in parallel, then `Unmask`, per sentence | 5 s | Fail closed: the stream stops and the answer is retracted |
 | 8 | chatbot → validator | gRPC `CheckAnswer` | 30 s | Fail closed: the answer is retracted and replaced with a not-enough-evidence message |
-| 2–4 | chatbot → orchestrator, in orchestrator mode instead of steps 2 to 4 | gRPC `PlanTurn` | 15 s, above the orchestrator's own 10 s model timeout | Fail closed: the turn goes to a person. Inside the orchestrator, a failed model call hands the whole turn off, marked degraded. No speculative search in this mode |
+| 2–4 | chatbot → orchestrator, in orchestrator mode instead of steps 2 to 4 | gRPC `PlanTurn` | 30 s, above the orchestrator's own 25 s deadline for its tool loop (10 s with the single strategy) | Fail closed: the turn goes to a person. Inside the orchestrator, a failed or refused planner hands the whole turn off, marked degraded. No speculative search in this mode |
+| 2–4a | orchestrator → retriever, agent strategy only | gRPC `Retrieve` with the model's draft search queries and `top_n` 5; only coverage and titles reach the model | 3 s per lookup, at most 4 lookups, inside the 25 s | The lookup goes back to the model as an error result and it plans without it |
 | 9 | chatbot → EventBridge | `PutEvents` `HandoffRequested`, at most one per turn | SDK timeout | Retryable error event: a handoff is never reported as done when it was not published |
 
 Every stream ends with a `done` event, whatever happened before it. gRPC clients retry `UNAVAILABLE` only, at most 3 attempts, inside the deadline. Every call carries the interaction id in the `x-request-id` metadata.
@@ -78,7 +79,7 @@ All artifacts of one version live under `s3://<derived>/<document_id>/<version>/
 
 | Contract | Producer | Consumers |
 |---|---|---|
-| [gRPC services](../protos) (`rag.<service>.v1`) | ms-guardrail, ms-query-translator, ms-routing, ms-orchestrator, ms-retriever, ms-validator | ms-chatbot, ms-ingestion |
+| [gRPC services](../protos) (`rag.<service>.v1`) | ms-guardrail, ms-query-translator, ms-routing, ms-orchestrator, ms-retriever, ms-validator | ms-chatbot, ms-ingestion; ms-orchestrator (`Retrieve`) |
 | MCP tools `search_knowledge`, `get_faq_answer` | ms-retriever, [`src/presenters/mcp/`](../ms-retriever/src/presenters/mcp) | Agents in other projects |
 | MCP tools `browser_*` | ms-site-interaction-mcp, [`src/presenters/mcp/tools/`](../ms-site-interaction-mcp/src/presenters/mcp/tools) | Agents in other projects |
 | [Scope, FAQ, policy, site list](../config) | `config/`, changed by pull request | ms-query-translator, ms-routing, ms-orchestrator, ms-retriever, ms-site-interaction-mcp |
@@ -110,6 +111,7 @@ Services never share a database. Each store has one owner, and only the owner wr
 | AppConfig routing policy (`routing-policy`), from `config/policy.yaml` | `config/` | ms-routing and ms-orchestrator read it |
 | AppConfig assistant scope (`assistant-scope`), from `config/scope.yaml` | `config/` | ms-query-translator, ms-routing and ms-orchestrator read it |
 | AppConfig site list (`browser-sites`), from `config/sites.yaml` | `config/` | ms-site-interaction-mcp reads it; the browser's DNS allowlist is built from the file at deploy |
+| AppConfig feature flags (`feature-flags`), starting values from `config/feature-flags.json` | `config/` (starting values), AppConfig (live values) | ms-orchestrator reads `orchestrator_agent_planner` on every turn to pick its planner; switched in AppConfig without a deploy |
 | FAQ, `config/faq.yaml` for now, a database later | `config/` | ms-retriever serves the answers; ms-query-translator and ms-orchestrator read the questions only |
 | DynamoDB browser sessions (owner, handle, TTL) | ms-site-interaction-mcp | |
 | SQS review queue, golden set | ms-validator | |

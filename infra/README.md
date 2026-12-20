@@ -8,7 +8,7 @@ One AWS CDK v2 app (Python) deploys every service of this repository. There is o
 
 | Stack | What it holds | Needs |
 |---|---|---|
-| `rag-platform` | VPC (or an existing one), ECS cluster with the Service Connect namespace, public HTTPS ALB, the ms-chatbot and ms-ingestion security groups, raw and derived buckets, case event bus, AppConfig application with the `routing-policy`, `assistant-scope` and `browser-sites` profiles | |
+| `rag-platform` | VPC (or an existing one), ECS cluster with the Service Connect namespace, public HTTPS ALB, the ms-chatbot and ms-ingestion security groups, raw and derived buckets, case event bus, AppConfig application with the `routing-policy`, `assistant-scope` and `browser-sites` profiles and the `feature-flags` feature-flag profile | |
 | `rag-parser` | ms-parser Lambda (container image, x86-64 for LibreOffice) | platform |
 | `rag-ocr` | ms-ocr Lambda (zip, arm64), reserved concurrency 20 | platform |
 | `rag-chunking` | ms-chunking Lambda (zip, arm64) | platform |
@@ -17,8 +17,8 @@ One AWS CDK v2 app (Python) deploys every service of this repository. There is o
 | `rag-ingestion` | upload API (HTTP API + JWT authorizer), landing and quarantine buckets, GuardDuty malware scan, the ingestion steps, state machine, event bus, failure alarm | platform, parser, ocr, chunking, embedder, guardrail |
 | `rag-query-translator` | ms-query-translator on Fargate as `query-translator:50051` | platform |
 | `rag-routing` | ms-routing on Fargate as `routing:50051` | platform |
-| `rag-orchestrator` | ms-orchestrator on Fargate as `orchestrator:50051`: translation and routing in one call, used when `planner_mode` is `orchestrator` | platform |
-| `rag-retriever` | ms-retriever twice from one image: gRPC as `retriever:50051`, and MCP behind its own HTTPS ALB | platform, embedder |
+| `rag-orchestrator` | ms-orchestrator on Fargate as `orchestrator:50051`: translation and routing in one step (Claude Sonnet 5.5 in a tool loop by default), used when `planner_mode` is `orchestrator` | platform |
+| `rag-retriever` | ms-retriever twice from one image: gRPC as `retriever:50051` (open to ms-chatbot and ms-orchestrator), and MCP behind its own HTTPS ALB | platform, embedder, orchestrator |
 | `rag-validator` | ms-validator on Fargate as `validator:50051`, review queue, nightly `score-sample` task | platform |
 | `rag-chatbot` | ms-chatbot on Fargate, a route on the public ALB, Service Connect client of the gRPC services | platform |
 | `rag-site-interaction` | ms-site-interaction-mcp on Fargate behind its own HTTPS ALB; an AgentCore custom browser in a VPC of its own, with a DNS Firewall that answers only the names of `config/sites.yaml`; the sessions table; the secret that seals approvals | platform |
@@ -118,6 +118,7 @@ Not done yet (TODO in the stack):
 - **The ingestion state machine** is `ms-ingestion/statemachine/ingestion.asl.json`. The `${...FunctionArn}` placeholders are filled with the functions of this app, and each of them is granted to the state machine.
 - **The AppConfig profiles** are deployed from `config/policy.yaml`, `config/scope.yaml` and `config/sites.yaml`. An edit made in AppConfig works without a new image, but the next `cdk deploy` puts the file back, so make lasting changes in the file.
 - **The browser's DNS allowlist** is read from `config/sites.yaml` at synth time. A site added in AppConfig alone stays unreachable for the browser until the next deploy.
+- **The feature flags** start from `config/feature-flags.json`, and unlike the other profiles they are meant to be switched in AppConfig. `orchestrator_agent_planner` picks ms-orchestrator's planner on every turn (on: the Sonnet agent, off: one Haiku call), with no image and no restart. A deploy leaves a switched flag alone unless the file changed, in which case it rolls the file's values out again. To switch it from the CLI, create a new hosted configuration version of `feature-flags` with the flag's new value, then start a deployment of it to the stage's environment.
 
 ## Layout
 
