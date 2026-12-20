@@ -19,7 +19,12 @@ class EventBridgePublisher:
         self._bus_name = bus_name
 
     def publish(self, detail_type: str, detail: dict[str, Any]) -> None:
-        entry = {"Source": SOURCE, "DetailType": detail_type, "Detail": json.dumps(detail), "EventBusName": self._bus_name}
+        entry = {
+            "Source": SOURCE,
+            "DetailType": detail_type,
+            "Detail": json.dumps(detail),
+            "EventBusName": self._bus_name,
+        }
         try:
             response = self._events.put_events(Entries=[entry])
         except (BotoCoreError, ClientError) as exc:

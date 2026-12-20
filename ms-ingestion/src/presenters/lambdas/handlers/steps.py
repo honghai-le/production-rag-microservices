@@ -35,7 +35,9 @@ from src.presenters.lambdas.models import (
 def handle_register_version(event: LambdaEvent, context: Any) -> dict[str, Any]:
     body = parse_event(WorkflowStartBody, event)
     result = get_register_version_use_case().execute(
-        WorkflowStart(upload_id=body.upload_id, document_id=body.document_id, version=body.version, filename=body.filename)
+        WorkflowStart(
+            upload_id=body.upload_id, document_id=body.document_id, version=body.version, filename=body.filename
+        )
     )
     return _context_body(result).model_dump()
 

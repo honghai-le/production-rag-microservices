@@ -1,4 +1,4 @@
-"""Routing policy (policy/policy.yaml): the rules of tier 1 and the limits tier 2 must respect."""
+"""Routing policy (config/policy.yaml): the rules of tier 1 and the limits tier 2 must respect."""
 
 from __future__ import annotations
 

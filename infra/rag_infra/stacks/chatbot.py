@@ -1,7 +1,7 @@
 """rag-chatbot: the REST + SSE edge, behind the public HTTPS load balancer of rag-platform.
 
-It is a Service Connect client only: it reaches guardrail, query-translator, routing, retriever and
-validator by name, and nothing inside the cluster calls it.
+It is a Service Connect client only: it reaches guardrail, query-translator, routing (or orchestrator),
+retriever and validator by name, and nothing inside the cluster calls it.
 """
 
 from __future__ import annotations
@@ -39,12 +39,15 @@ class ChatbotStack(Stack):
             environment={
                 "API_PREFIX": "/api/v1",
                 "CORS_ALLOWED_ORIGINS": json.dumps([config.web_app_origin]),
+                "PLANNER_MODE": config.planner_mode,  # context planner_mode: split or orchestrator
                 "GUARDRAIL_TARGET": "guardrail:50051",
                 "QUERY_TRANSLATOR_TARGET": "query-translator:50051",
                 "ROUTING_TARGET": "routing:50051",
+                "ORCHESTRATOR_TARGET": "orchestrator:50051",
                 "RETRIEVER_TARGET": "retriever:50051",
                 "VALIDATOR_TARGET": "validator:50051",
                 "ROUTING_TIMEOUT_SECONDS": "12",
+                "ORCHESTRATOR_TIMEOUT_SECONDS": "15",
                 "RETRIEVE_TIMEOUT_SECONDS": "10",
                 "CASE_EVENT_BUS": platform.case_bus.event_bus_name,
                 "DEFAULT_HANDOFF_QUEUE": "general",

@@ -1,7 +1,12 @@
 """Use case: one message in, a stream of events out. This is the whole serving flow.
 
-Steps are numbered as in the README. ms-routing only labels each query; this use case does the
-work for every label. Every path ends with a done event.
+Steps are numbered as in the README. ms-routing (or ms-orchestrator) only labels each query; this
+use case does the work for every label. Every path ends with a done event.
+
+Two planner modes, same decisions afterwards:
+- split: ms-query-translator, a speculative search, then ms-routing (steps 4 to 6).
+- orchestrator: one ms-orchestrator call returns the queries and the decisions. Nothing is searched
+  ahead, because the queries only arrive with the decisions.
 """
 
 from __future__ import annotations
@@ -30,6 +35,8 @@ from src.applications.ports import (
     EventLogPort,
     GuardrailPort,
     HandoffRequest,
+    OrchestratorPort,
+    PlanInput,
     QueryTranslatorPort,
     RetrieverPort,
     RouteInput,
@@ -145,8 +152,8 @@ class ChatUseCase:
         self,
         *,
         guardrail: GuardrailPort,
-        translator: QueryTranslatorPort,
-        router: RouterPort,
+        translator: QueryTranslatorPort | None,
+        router: RouterPort | None,
         retriever: RetrieverPort,
         answer_model: AnswerModelPort,
         validator: ValidatorPort,
@@ -159,8 +166,12 @@ class ChatUseCase:
         routing_timeout_seconds: float,
         speculative_search: bool,
         default_queue: str,
+        orchestrator: OrchestratorPort | None = None,
+        orchestrator_timeout_seconds: float = 15.0,
         new_id: Callable[[], str] = lambda: uuid.uuid4().hex,
     ) -> None:
+        if orchestrator is None and (translator is None or router is None):
+            raise ValueError("Give an orchestrator, or a translator and a router.")
         self._guardrail = guardrail
         self._translator = translator
         self._router = router
@@ -176,6 +187,8 @@ class ChatUseCase:
         self._routing_timeout = routing_timeout_seconds
         self._speculative_search = speculative_search
         self._default_queue = default_queue
+        self._orchestrator = orchestrator
+        self._orchestrator_timeout = orchestrator_timeout_seconds
         self._new_id = new_id
 
     async def execute(self, request: ChatRequest) -> AsyncIterator[StreamEvent]:
@@ -219,22 +232,15 @@ class ChatUseCase:
             self._store.recent_turns(request.conversation_id, limit=self._history_turns),
             self._store.conversation_state(request.conversation_id),
         )
-        translation = await self._translator.translate(  # 4
-            masked, history, has_attachments=bool(request.attachment_ids), interaction_id=interaction_id
-        )
-        queries = translation.queries
-        await self._checkpoint(interaction_id, "translated", asdict(translation))
-
-        speculative = _Speculative()  # 5
-        if self._speculative_search:
-            for query in queries:
-                if query.label == "knowledge_question" and query.faq_id is None:
-                    searched = (query.query,)
-                    search = self._retrieve(searched, request.user, interaction_id)
-                    speculative.start(query.question_id, searched, search)
+        speculative = _Speculative()
         outcome = _Outcome()
         try:
-            routing = await self._route(request, masked, queries, history, state)  # 6
+            if self._orchestrator is not None:  # 4-6 in one call
+                queries, routing = await self._plan(request, masked, history, state)
+            else:
+                queries = await self._translate(request, masked, history)  # 4
+                self._search_ahead(request, queries, speculative)  # 5
+                routing = await self._route(request, masked, queries, history, state)  # 6
             if routing is None:  # fail closed: a person, never a guessed route
                 unavailable = self._fallback_handoff("routing_unavailable")
                 yield await self._hand_off(request, masked, unavailable, outcome, text=ROUTING_UNAVAILABLE_TEXT)
@@ -262,6 +268,51 @@ class ChatUseCase:
         )
         # TODO: cache the turn's events only when every streamed answer was verified and nothing was handed off.
 
+    async def _translate(self, request: ChatRequest, masked: str, history: Sequence[Turn]) -> tuple[SimpleQuery, ...]:
+        assert self._translator is not None  # split mode
+        translation = await self._translator.translate(
+            masked, history, has_attachments=bool(request.attachment_ids), interaction_id=request.interaction_id
+        )
+        await self._checkpoint(request.interaction_id, "translated", asdict(translation))
+        return translation.queries
+
+    def _search_ahead(self, request: ChatRequest, queries: Sequence[SimpleQuery], speculative: _Speculative) -> None:
+        if not self._speculative_search:
+            return
+        for query in queries:
+            if query.label == "knowledge_question" and query.faq_id is None:
+                searched = (query.query,)
+                search = self._retrieve(searched, request.user, request.interaction_id)
+                speculative.start(query.question_id, searched, search)
+
+    async def _plan(
+        self, request: ChatRequest, masked: str, history: Sequence[Turn], state: ConversationState
+    ) -> tuple[tuple[SimpleQuery, ...], RoutingResult | None]:
+        """The queries and their decisions from ms-orchestrator, or no decision when it failed.
+
+        No route is ever guessed here: no decision sends the turn to a person. ms-orchestrator itself
+        degrades to a handoff when its model fails, so this only happens when the call fails.
+        """
+        assert self._orchestrator is not None  # orchestrator mode
+        plan_input = PlanInput(
+            interaction_id=request.interaction_id,
+            user=request.user,
+            masked_message=masked,
+            history=history,
+            state=state,
+            has_attachments=bool(request.attachment_ids),
+        )
+        try:
+            plan = await asyncio.wait_for(self._orchestrator.plan_turn(plan_input), timeout=self._orchestrator_timeout)
+        except (DependencyUnavailableError, TimeoutError):
+            logger.warning("Planning failed, handing off: interaction_id=%s", request.interaction_id, exc_info=True)
+            return (), None
+        if not plan.queries or [p.question_id for p in plan.routing.parts] != [q.question_id for q in plan.queries]:
+            logger.error("The plan does not match its queries, handing off: interaction_id=%s", request.interaction_id)
+            return (), None
+        await self._checkpoint(request.interaction_id, "planned", asdict(plan))
+        return plan.queries, plan.routing
+
     async def _route(
         self,
         request: ChatRequest,
@@ -274,6 +325,7 @@ class ChatUseCase:
 
         No route is ever guessed here: None sends the turn to a person.
         """
+        assert self._router is not None  # split mode
         route_input = RouteInput(
             interaction_id=request.interaction_id,
             user=request.user,

@@ -23,5 +23,6 @@ class NormalizeDocumentUseCase:
         except ApplicationError:
             raise
         except Exception as exc:
-            raise IngestionError("Normalization failed.", detail={"document_id": context.document_id}, cause=exc) from exc
+            detail = {"document_id": context.document_id}
+            raise IngestionError("Normalization failed.", detail=detail, cause=exc) from exc
         return NormalizeResponse(canonical=canonical, blocks=len(document["blocks"]))

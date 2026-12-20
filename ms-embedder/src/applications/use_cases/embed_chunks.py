@@ -28,7 +28,8 @@ class EmbedChunksUseCase:
         except ApplicationError:
             raise
         except Exception as exc:
-            raise EmbeddingFailedError("Chunk embedding failed.", detail={"key": request.chunks.key}, cause=exc) from exc
+            detail = {"key": request.chunks.key}
+            raise EmbeddingFailedError("Chunk embedding failed.", detail=detail, cause=exc) from exc
 
     def _embed(self, request: EmbedChunksRequest) -> EmbedChunksResponse:
         chunks = self._storage.read_jsonl(request.chunks)

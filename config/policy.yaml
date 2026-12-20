@@ -1,4 +1,5 @@
 # Routing policy: the rules of tier 1, and the limits the reasoning tier (tier 2) must respect.
+# Read by ms-routing and ms-orchestrator, so both planning paths decide by the same rules.
 # Change it only through a pull request; CI re-runs the golden set and the refusal evaluations.
 # Topic ids come from config/scope.yaml. Reason codes appear in every decision and in the logs.
 version: "2026-12-17.1"

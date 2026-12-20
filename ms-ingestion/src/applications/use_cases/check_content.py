@@ -27,7 +27,8 @@ class CheckContentUseCase:
         except ApplicationError:
             raise
         except Exception as exc:
-            raise IngestionError("Content check failed.", detail={"document_id": context.document_id}, cause=exc) from exc
+            detail = {"document_id": context.document_id}
+            raise IngestionError("Content check failed.", detail=detail, cause=exc) from exc
         if reasons:
             raise ContentRejectedError("ms-guardrail rejected the content.", detail={"reasons": sorted(reasons)})
         return CheckContentResponse(allowed=True, pii_types=tuple(sorted(pii_types)))

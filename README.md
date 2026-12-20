@@ -22,10 +22,12 @@ Each `ms-*` directory is a self-contained service with its own code, tests, imag
 | [`ms-embedder`](ms-embedder) | Embeds text and images into one vector space | Cohere Embed v4 on Bedrock | Both | Lambda | AWS Lambda |
 | [`ms-query-translator`](ms-query-translator) | Rewrites a complex message into simple, standalone queries, each with a label, a topic and the FAQ entry that answers it, if any | Claude Haiku 5.5 on Bedrock, one strict tool | Serving | gRPC | ECS Fargate |
 | [`ms-routing`](ms-routing) | Decides the action for each query (search, FAQ answer, clarify, chitchat, refuse, handoff) and returns it as labels | Rules in code, then Claude Haiku 5.5 for the queries they flag | Serving | gRPC | ECS Fargate |
+| [`ms-orchestrator`](ms-orchestrator) | Translation and routing in one call: a complex message in, the simple questions and an action for each out, by the same policy as ms-routing | Claude Haiku 5.5 on Bedrock, one strict tool, then the policy's rules in code | Serving | gRPC | ECS Fargate |
 | [`ms-retriever`](ms-retriever) | Finds the evidence: hybrid search inside the user's access filters, rerank, coverage per query; serves the approved FAQ answers | OpenSearch, Cohere Rerank on Bedrock | Serving | gRPC, MCP | ECS Fargate |
 | [`ms-validator`](ms-validator) | Measures and enforces quality: citation and support checks online, metrics and golden-set evaluation offline | Claude as judge, retrieval metrics | Serving + CI | gRPC, CLI | ECS Fargate + CI job |
+| [`ms-site-interaction-mcp`](ms-site-interaction-mcp) | Browser tools for agents (open, read, click, type, fill forms) on a fixed list of websites, with approval for sensitive steps | FastMCP, Playwright, Amazon Bedrock AgentCore Browser | Agent tools | MCP | ECS Fargate + AgentCore Browser |
 
-Retrieval is its own service, so other projects can use the same search and the same access rules: ms-chatbot calls `ms-retriever` over gRPC, and agents call it over MCP. [`config/`](config) holds the assistant's scope and the FAQ, which ms-query-translator, ms-routing and ms-retriever share.
+Retrieval is its own service, so other projects can use the same search and the same access rules: ms-chatbot calls `ms-retriever` over gRPC, and agents call it over MCP. Agents can also use a browser through `ms-site-interaction-mcp`. [`config/`](config) holds the assistant's scope, the FAQ, the routing policy and the browser's site list, each shared by the services that need it.
 
 ## Architecture
 
@@ -76,6 +78,7 @@ sequenceDiagram
     participant GR as ms-guardrail
     participant QT as ms-query-translator
     participant RT as ms-routing
+    participant OR as ms-orchestrator
     participant RE as ms-retriever
     participant LLM as Claude on Bedrock
     participant VA as ms-validator
@@ -84,11 +87,16 @@ sequenceDiagram
     User->>CB: POST /api/v1/chat (REST, SSE response)
     CB->>GR: gRPC CheckInput (attack check, PII masking)
     GR-->>CB: allowed, masked text
-    CB->>QT: gRPC Translate (masked message, recent turns)
-    QT-->>CB: simple queries with labels, topics, FAQ ids
-    CB->>RT: gRPC Route (queries, conversation state)
-    Note over CB,RE: knowledge questions are already being searched while routing runs
-    RT-->>CB: an action per query, a handoff for the turn
+    alt split mode (default)
+        CB->>QT: gRPC Translate (masked message, recent turns)
+        QT-->>CB: simple queries with labels, topics, FAQ ids
+        CB->>RT: gRPC Route (queries, conversation state)
+        Note over CB,RE: knowledge questions are already being searched while routing runs
+        RT-->>CB: an action per query, a handoff for the turn
+    else orchestrator mode
+        CB->>OR: gRPC PlanTurn (masked message, recent turns, conversation state)
+        OR-->>CB: simple questions, an action per question, a handoff for the turn
+    end
     alt action is search
         CB->>RE: gRPC Retrieve (search queries, user context)
         RE-->>CB: passages, coverage per query
@@ -116,6 +124,7 @@ sequenceDiagram
 1. **Guard the input.** `ms-guardrail` checks the raw message for prompt injection, jailbreak and denied topics before anything else reads it, then replaces personal data with reversible placeholder tokens. Every later step (models, caches, logs) works on the masked text only.
 2. **Translate the query.** `ms-query-translator` turns the message (with recent turns) into standalone simple queries. Each gets a label, a topic from the assistant's scope, and the id of the approved FAQ entry that answers it, if there is one.
 3. **Route.** `ms-routing` decides an action for each query. Rules in code settle most queries. Claude Haiku 5.5 with adaptive thinking looks at the ones the rules flag, and code checks its proposal before it is used. If routing is down or too slow, ms-chatbot hands the turn to a person instead of guessing.
+   - **Or plan in one call.** With `PLANNER_MODE=orchestrator`, `ms-orchestrator` does steps 2 and 3 in one Claude Haiku 5.5 call. It splits the message and decides each question by the same policy, so the rest of the turn runs the same way. It has no speculative search, and when it fails the turn goes to a person. [Its README](ms-orchestrator) compares the two paths.
 4. **Retrieve.** On `search`, `ms-retriever` embeds the queries with `ms-embedder`, runs hybrid search (BM25 + vector) inside the user's access and validity filters, reranks, and reports for each query whether the evidence is enough. ms-chatbot starts that search while routing runs, and keeps it only if routing asks for the same queries. On `answer_faq`, the approved answer is sent word for word.
 5. **Generate and check.** Claude answers only from those passages and cites each claim. It is told which queries found no evidence, so it says so instead of guessing. Each sentence passes the output guardrail and the validator's citation check before it is sent. At the end, a support check over the whole answer marks it verified, or withdraws it.
 6. **Hand off.** When a person is needed, ms-chatbot opens one case for the turn: it publishes `HandoffRequested` on EventBridge, and the case system picks it up.
@@ -125,8 +134,9 @@ sequenceDiagram
 | Where | Protocol |
 |---|---|
 | Users → `ms-chatbot`, admin UI → `ms-ingestion` | **REST + SSE** over HTTPS (`/api/v1/...`), JWT |
-| `ms-chatbot` → guardrail, query-translator, routing, retriever, validator | **gRPC** over ECS Service Connect (`guardrail:50051`, ...) |
-| Agents in other projects → `ms-retriever` | **MCP** (streamable HTTP) with OAuth bearer tokens |
+| `ms-chatbot` → guardrail, query-translator, routing (or orchestrator), retriever, validator | **gRPC** over ECS Service Connect (`guardrail:50051`, ...) |
+| Agents in other projects → `ms-retriever` (knowledge), `ms-site-interaction-mcp` (browser) | **MCP** (streamable HTTP) with OAuth bearer tokens |
+| `ms-site-interaction-mcp` → AgentCore Browser | **CDP** over a signed WebSocket (Playwright) |
 | ingestion `CheckContent` step → `ms-guardrail` | **gRPC** through an internal ALB (Lambda cannot use Service Connect) |
 | `ms-retriever` → `ms-embedder`; the workflow → parser, OCR, chunking, embedder | **Lambda invoke** with JSON events |
 | `ms-ingestion` → whoever listens; `ms-chatbot` → the case system | EventBridge `document.*` and `HandoffRequested` events |
@@ -153,7 +163,7 @@ sequenceDiagram
 - Chat API: `POST /api/v1/chat` (SSE), reconnect to a running answer, cancel.
 - Saves each question before any work, streams `status`, `delta`, `citation`, `answer`, `verified`, `handoff` and `done` events, and stores the final answer together with its citations and actions.
 - Conversation history and state (open case, clarifications asked), answer cache (verified answers only, keyed by question, access scope, index and prompt version).
-- Calls the other serving services and does what ms-routing decided for each query. It fails closed: without a routing decision, the turn goes to a person, never to a guessed answer.
+- Calls the other serving services and does what ms-routing (or ms-orchestrator) decided for each query. It fails closed: without a routing decision, the turn goes to a person, never to a guessed answer.
 
 ### ms-ingestion
 
@@ -235,6 +245,13 @@ One clear strategy per content type, all deterministic:
 - **Tier 2** is Claude Haiku 5.5 with adaptive thinking and one strict tool, for the queries tier 1 flags. Code checks every proposal: it can only make a route safer, never the other way. When tier 2 fails, tier 1's decision stands and the result is marked degraded.
 - Logs the action, reason codes and policy version for every query. The reasoning summary is logged, never returned.
 
+### ms-orchestrator
+
+- One complex message in; the simple questions it holds, an action for each and one handoff for the turn out. The answer has the shape of ms-routing's, so ms-chatbot runs the turn the same way.
+- Claude Haiku 5.5 with adaptive thinking and one strict tool splits and labels the message. Then ms-routing's rules run on every question: an emergency stop or a mandatory handoff is final, and the model's proposals pass the same checks as ms-routing's tier 2.
+- When the model fails or times out, nothing is guessed: the whole turn is handed off, marked degraded.
+- Picked in ms-chatbot with `PLANNER_MODE`. Both paths stay deployed, so they can be compared on the golden set.
+
 ### ms-retriever
 
 - Hybrid search on OpenSearch (BM25 + k-NN, fused by RRF) inside the user's access and validity filters, on the `live` documents only, then Cohere Rerank on Bedrock.
@@ -255,8 +272,15 @@ One clear strategy per content type, all deterministic:
 | Safety | attack prompts blocked, correct refusals |
 | Operations | p95 latency, cost per answer |
 
-- A sample of live answers is scored by Claude as judge, off the request path. Low scores and thumbs-down go to a review queue and become new golden-set cases.
+- A sample of live answers is scored afterwards, with Claude acting as a judge, so no user waits for it. Low scores and thumbs-down go to a review queue and become new golden-set cases.
 - A change to a prompt, a model, the chunking settings or a threshold is released once the golden-set gate is green.
+
+### ms-site-interaction-mcp
+
+- An MCP server for agents, in the FastMCP style: low-level `browser_*` tools that work on element refs from an accessibility snapshot. Optional tools (JavaScript, devtools, coordinates, uploads) stay off unless enabled.
+- Browsers run in Amazon Bedrock AgentCore Browser, one isolated session per handle, at most two per user, closed after 15 idle minutes. Sessions live in DynamoDB, and the server itself is stateless HTTP behind OAuth.
+- Only the sites in [`config/sites.yaml`](config/sites.yaml), each `read_only` or `interactive`. Every navigation, redirect hop and tab is checked, private addresses are refused, and the browser's own VPC answers DNS for those sites only.
+- A purchase, a message sent or terms accepted needs the user's approval in a second round trip; account changes and protected fields (passwords, card numbers) are refused. Page content goes back to the agent marked as untrusted.
 
 ## Shared building blocks (planned)
 
@@ -267,7 +291,8 @@ One clear strategy per content type, all deterministic:
 | Chat state, history, answer cache, document state | Amazon DocumentDB |
 | Workflows, events and queues | AWS Step Functions, Amazon EventBridge, Amazon SQS (review queue) |
 | Service-to-service calls | gRPC over ECS Service Connect (internal ALB for Lambda callers), Lambda invoke, MCP for agents |
-| Models | Amazon Bedrock: Claude (answers, OCR, judge), Claude Haiku 5.5 (query translation, routing), Cohere Embed v4, Cohere Rerank |
+| Browser for agents | Amazon Bedrock AgentCore Browser (custom browser in VPC mode), Route 53 Resolver DNS Firewall, DynamoDB sessions |
+| Models | Amazon Bedrock: Claude (answers, OCR, judge), Claude Haiku 5.5 (query translation, routing, orchestration), Cohere Embed v4, Cohere Rerank |
 | Infrastructure as code | AWS CDK v2 (Python), one stack per service ([`infra/`](infra)) |
 | Policy, prompts, feature flags | AWS AppConfig, Bedrock Prompt Management |
 | Logs, metrics, traces | Amazon CloudWatch, plus OpenTelemetry tracing with one `interaction_id` across every service |
@@ -296,10 +321,12 @@ production-rag-microservices/
 ├── ms-embedder/
 ├── ms-query-translator/
 ├── ms-routing/
+├── ms-orchestrator/
 ├── ms-retriever/
 ├── ms-validator/
+├── ms-site-interaction-mcp/
 ├── protos/                gRPC contracts (rag.<service>.v1), shared by servers and clients
-├── config/                assistant scope and FAQ, shared by several services
+├── config/                scope, FAQ, routing policy and site list, shared by several services
 ├── infra/                 AWS CDK app: rag-platform and one stack per service
 └── docs/                  how the services connect, shared contracts
     └── contracts/         canonical document and chunk JSON Schemas

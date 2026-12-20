@@ -8,7 +8,7 @@ from rag.routing.v1 import routing_pb2_grpc as pb2_grpc
 
 from src.applications.errors import DependencyUnavailableError
 from src.applications.ports import RouteInput, RoutingResult
-from src.domains import Action, Handoff, Plan, QueryDecision, TurnDecision
+from src.domains import Action, ConversationState, Handoff, Plan, QueryDecision, TurnDecision, UserContext
 from src.infrastructures.grpc_clients.channel import create_channel, outgoing_metadata
 
 SERVICE = "rag.routing.v1.RoutingService"
@@ -27,19 +27,12 @@ class GrpcRoutingClient:
         self._timeout = timeout  # above ms-routing's reasoning timeout
 
     async def route(self, request: RouteInput) -> RoutingResult:
-        user = request.user
         message = pb2.RouteRequest(
             interaction_id=request.interaction_id,
-            user=pb2.UserContext(
-                user_id=user.user_id, tenant=user.tenant, roles=list(user.roles), groups=list(user.groups)
-            ),
+            user=user_context(request.user),
             masked_message=request.masked_message,
             history=[pb2.Turn(role=t.role, content=t.content) for t in request.history],
-            state=pb2.ConversationState(
-                case_open=request.state.case_open,
-                clarifications_asked=request.state.clarifications_asked,
-                refused_before=request.state.refused_before,
-            ),
+            state=conversation_state(request.state),
             queries=[
                 pb2.Query(
                     question_id=q.question_id,
@@ -65,9 +58,9 @@ class GrpcRoutingClient:
         return RoutingResult(
             turn=TurnDecision(
                 hold_answers=turn.hold_answers,
-                handoff=self._handoff(turn.handoff) if turn.HasField("handoff") else None,
+                handoff=parse_handoff(turn.handoff) if turn.HasField("handoff") else None,
             ),
-            parts=tuple(self._part(p) for p in response.parts),
+            parts=tuple(parse_decision(p) for p in response.parts),
             policy_version=response.policy_version,
             scope_version=response.scope_version,
             degraded=response.degraded,
@@ -75,31 +68,44 @@ class GrpcRoutingClient:
             prompt_version=response.prompt_version if response.HasField("prompt_version") else None,
         )
 
-    @classmethod
-    def _part(cls, part: pb2.QueryDecision) -> QueryDecision:
-        action = ACTIONS.get(part.action)
-        if action is None:  # ACTION_UNSPECIFIED or a value newer than this client: the use case hands off
-            raise DependencyUnavailableError("ms-routing returned an unknown action.")
-        return QueryDecision(
-            question_id=part.question_id,
-            action=action,
-            tier=_name(pb2.Tier, "TIER_", part.tier),
-            topic=part.topic,
-            reasons=tuple(part.reasons),
-            plan=PLANS.get(part.plan, Plan.NONE),
-            search_queries=tuple(part.search_queries),
-            faq_id=part.faq_id if part.HasField("faq_id") else None,
-            handoff=cls._handoff(part.handoff) if part.HasField("handoff") else None,
-        )
-
-    @staticmethod
-    def _handoff(handoff: pb2.Handoff) -> Handoff:
-        priority = _name(pb2.Priority, "PRIORITY_", handoff.priority)
-        return Handoff(
-            reasons=tuple(handoff.reasons),
-            priority="normal" if priority == "unspecified" else priority,
-            queue=handoff.queue,
-        )
-
     async def close(self) -> None:
         await self._channel.close()
+
+
+def parse_decision(part: pb2.QueryDecision) -> QueryDecision:
+    """One routing decision; ms-orchestrator returns the same message."""
+    action = ACTIONS.get(part.action)
+    if action is None:  # ACTION_UNSPECIFIED or a value newer than this client: the use case hands off
+        raise DependencyUnavailableError("The planner returned an unknown action.")
+    return QueryDecision(
+        question_id=part.question_id,
+        action=action,
+        tier=_name(pb2.Tier, "TIER_", part.tier),
+        topic=part.topic,
+        reasons=tuple(part.reasons),
+        plan=PLANS.get(part.plan, Plan.NONE),
+        search_queries=tuple(part.search_queries),
+        faq_id=part.faq_id if part.HasField("faq_id") else None,
+        handoff=parse_handoff(part.handoff) if part.HasField("handoff") else None,
+    )
+
+
+def parse_handoff(handoff: pb2.Handoff) -> Handoff:
+    priority = _name(pb2.Priority, "PRIORITY_", handoff.priority)
+    return Handoff(
+        reasons=tuple(handoff.reasons),
+        priority="normal" if priority == "unspecified" else priority,
+        queue=handoff.queue,
+    )
+
+
+def user_context(user: UserContext) -> pb2.UserContext:
+    return pb2.UserContext(user_id=user.user_id, tenant=user.tenant, roles=list(user.roles), groups=list(user.groups))
+
+
+def conversation_state(state: ConversationState) -> pb2.ConversationState:
+    return pb2.ConversationState(
+        case_open=state.case_open,
+        clarifications_asked=state.clarifications_asked,
+        refused_before=state.refused_before,
+    )

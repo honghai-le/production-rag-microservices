@@ -1,0 +1,66 @@
+syntax = "proto3";
+
+package rag.orchestrator.v1;
+
+import "rag/query_translator/v1/query_translator.proto";
+import "rag/routing/v1/routing.proto";
+
+// One complex message in; what to do with it out: the simple questions it holds, each with its
+// decision, and one decision for the turn. It does the work of ms-query-translator and ms-routing
+// in one model call, and decides by the same policy file (config/policy.yaml), so the answer has
+// the same shape as RoutingService.Route. Like ms-routing it returns labels only: it never
+// searches, answers, writes text for the user or opens a case.
+service OrchestratorService {
+  rpc PlanTurn(PlanTurnRequest) returns (PlanTurnResponse);
+}
+
+message PlanTurnRequest {
+  string interaction_id = 1;
+  // From the verified token in ms-chatbot, never from a model.
+  rag.routing.v1.UserContext user = 2;
+  // The whole message, already masked by ms-guardrail. 1 to 8,000 characters.
+  string masked_message = 3;
+  // Recent turns, oldest first.
+  repeated rag.routing.v1.Turn history = 4;
+  rag.routing.v1.ConversationState state = 5;
+  bool has_attachments = 6;
+}
+
+// One simple question found in the message, as ms-query-translator would return it.
+message Question {
+  // q1, q2, ... in the order of the message; the decision refers to it.
+  string question_id = 1;
+  // Standalone: understandable without the conversation.
+  string query = 2;
+  // UNSPECIFIED on the one part of a turn decided without the model (stopped, held or degraded),
+  // whose query is the whole message.
+  rag.query_translator.v1.QueryLabel label = 3;
+  // A topic id of config/scope.yaml, or "other".
+  string topic = 4;
+  // BCP 47 tag, e.g. "en".
+  optional string language = 5;
+  // UUID of the approved FAQ entry that answers the whole question. Only on KNOWLEDGE_QUESTION.
+  optional string faq_id = 6;
+  // That entry's question, never its answer.
+  optional string faq_question = 7;
+}
+
+message PlannedPart {
+  Question question = 1;
+  rag.routing.v1.QueryDecision decision = 2;
+}
+
+message PlanTurnResponse {
+  // Versions of config/policy.yaml, config/scope.yaml and config/faq.yaml the plan was made with.
+  string policy_version = 1;
+  string scope_version = 2;
+  string faq_version = 3;
+  rag.routing.v1.TurnDecision turn = 4;
+  // One per question, in the message's order. Never empty.
+  repeated PlannedPart parts = 5;
+  // Set when the model ran. An emergency stop or a hard handoff that holds the turn decides before it.
+  optional string model_id = 6;
+  optional string prompt_version = 7;
+  // The model failed, declined or timed out. The turn is one part, handed off with TIER_DEGRADED.
+  bool degraded = 8;
+}

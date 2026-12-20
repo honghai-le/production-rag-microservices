@@ -17,6 +17,7 @@ from src.infrastructures.aws import read_secret_field
 from src.infrastructures.cases import EventBridgeCaseIntake
 from src.infrastructures.grpc_clients import (
     GrpcGuardrailClient,
+    GrpcOrchestratorClient,
     GrpcQueryTranslatorClient,
     GrpcRetrieverClient,
     GrpcRoutingClient,
@@ -37,12 +38,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Internal services: one gRPC channel each (HTTP/2, multiplexed).
     timeout, max_bytes = settings.GRPC_TIMEOUT_SECONDS, settings.GRPC_MAX_MESSAGE_BYTES
     guardrail = GrpcGuardrailClient(settings.GUARDRAIL_TARGET, timeout=timeout, max_message_bytes=max_bytes)
-    translator = GrpcQueryTranslatorClient(
-        settings.QUERY_TRANSLATOR_TARGET, timeout=timeout, max_message_bytes=max_bytes
-    )
-    routing = GrpcRoutingClient(
-        settings.ROUTING_TARGET, timeout=settings.ROUTING_TIMEOUT_SECONDS, max_message_bytes=max_bytes
-    )
+    # The planner: the translator and the router (split), or the orchestrator alone.
+    translator: GrpcQueryTranslatorClient | None = None
+    routing: GrpcRoutingClient | None = None
+    orchestrator: GrpcOrchestratorClient | None = None
+    if settings.PLANNER_MODE == "orchestrator":
+        orchestrator = GrpcOrchestratorClient(
+            settings.ORCHESTRATOR_TARGET, timeout=settings.ORCHESTRATOR_TIMEOUT_SECONDS, max_message_bytes=max_bytes
+        )
+    else:
+        translator = GrpcQueryTranslatorClient(
+            settings.QUERY_TRANSLATOR_TARGET, timeout=timeout, max_message_bytes=max_bytes
+        )
+        routing = GrpcRoutingClient(
+            settings.ROUTING_TARGET, timeout=settings.ROUTING_TIMEOUT_SECONDS, max_message_bytes=max_bytes
+        )
     retriever = GrpcRetrieverClient(
         settings.RETRIEVER_TARGET, timeout=settings.RETRIEVE_TIMEOUT_SECONDS, max_message_bytes=max_bytes
     )
@@ -72,6 +82,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.guardrail = guardrail
     app.state.query_translator = translator
     app.state.routing = routing
+    app.state.orchestrator = orchestrator
     app.state.retriever = retriever
     app.state.validator = validator
     app.state.conversation_store = conversation_store
@@ -92,8 +103,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         await asyncio.gather(
             guardrail.close(),
-            translator.close(),
-            routing.close(),
+            *(client.close() for client in (translator, routing, orchestrator) if client is not None),
             retriever.close(),
             validator.close(),
             claude_client.close(),

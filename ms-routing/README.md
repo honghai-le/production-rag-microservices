@@ -100,7 +100,7 @@ Every handoff of the turn merges into one `turn.handoff`: reasons combined, the 
 
 ## Policy and scope
 
-- The rules live in [`policy/policy.yaml`](policy/policy.yaml) (AppConfig profile `routing-policy`).
+- The rules live in [`config/policy.yaml`](../config/policy.yaml) (AppConfig profile `routing-policy`). ms-orchestrator reads the same file, so both planning paths decide by the same rules.
 - The topics live in [`config/scope.yaml`](../config/scope.yaml) (profile `assistant-scope`), which is shared with ms-query-translator.
 - Both are versioned in Git and deployed through AWS AppConfig, so a change rolls out gradually and rolls back in one step, without a redeploy.
 - Both are reloaded every `CONFIG_REFRESH_SECONDS`. When a reload fails, the last good version stays in force.
@@ -115,7 +115,7 @@ All settings come from environment variables ([`src/configs/settings.py`](src/co
 | `ENVIRONMENT` | `development` | gRPC reflection is turned off in `production` |
 | `AWS_REGION` | `us-east-1` | Bedrock and AppConfig Region |
 | `GRPC_PORT`, `GRPC_MAX_CONCURRENT_RPCS`, `GRPC_MAX_MESSAGE_BYTES`, `GRPC_SHUTDOWN_GRACE_SECONDS` | `50051`, `200`, 4 MiB, `20` | gRPC server |
-| `POLICY_SOURCE`, `POLICY_FILE` | `file`, `policy/policy.yaml` | Where the policy comes from |
+| `POLICY_SOURCE`, `POLICY_FILE` | `file`, `config/policy.yaml` | Where the policy comes from |
 | `SCOPE_SOURCE`, `SCOPE_FILE` | `file`, `config/scope.yaml` | Where the scope comes from |
 | `APPCONFIG_APPLICATION`, `APPCONFIG_ENVIRONMENT` | `rag`, `dev` | AppConfig identifiers |
 | `POLICY_PROFILE`, `SCOPE_PROFILE` | `routing-policy`, `assistant-scope` | AppConfig profiles |
@@ -133,7 +133,6 @@ All settings come from environment variables ([`src/configs/settings.py`](src/co
 
 ```
 server.py                      starts the gRPC server
-policy/policy.yaml             the routing policy (versioned)
 src/
 ├── configs/settings.py
 ├── domains/                   actions, signals, decisions; the policy; tier-1 rules; checks on tier-2

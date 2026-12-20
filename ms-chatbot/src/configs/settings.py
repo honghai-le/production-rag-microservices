@@ -27,16 +27,32 @@ class Settings(BaseSettings):
     SSE_PING_SECONDS: int = Field(default=15, description="Keep-alive comment interval on SSE streams.")
     AWS_REGION: str = Field(default="us-east-1", description="Region of Bedrock, EventBridge and Secrets Manager.")
 
+    # How a message becomes queries and decisions.
+    PLANNER_MODE: Literal["split", "orchestrator"] = Field(
+        default="split",
+        description=(
+            "split: ms-query-translator, then ms-routing (with speculative search in between). "
+            "orchestrator: one ms-orchestrator call that returns both."
+        ),
+    )
+
     # Internal services over gRPC (ECS Service Connect names).
     GUARDRAIL_TARGET: str = Field(default="guardrail:50051", description="ms-guardrail gRPC address.")
     QUERY_TRANSLATOR_TARGET: str = Field(default="query-translator:50051", description="ms-query-translator.")
     ROUTING_TARGET: str = Field(default="routing:50051", description="ms-routing gRPC address.")
     RETRIEVER_TARGET: str = Field(default="retriever:50051", description="ms-retriever gRPC address.")
     VALIDATOR_TARGET: str = Field(default="validator:50051", description="ms-validator gRPC address.")
+    ORCHESTRATOR_TARGET: str = Field(
+        default="orchestrator:50051", description="ms-orchestrator gRPC address (PLANNER_MODE=orchestrator)."
+    )
     GRPC_TIMEOUT_SECONDS: float = Field(default=5.0, description="Deadline of one internal gRPC call.")
     ROUTING_TIMEOUT_SECONDS: float = Field(
         default=12.0,
         description="Deadline of ms-routing Route. Above its reasoning timeout, so a slow model degrades there.",
+    )
+    ORCHESTRATOR_TIMEOUT_SECONDS: float = Field(
+        default=15.0,
+        description="Deadline of ms-orchestrator PlanTurn. Above its model timeout, so a slow model degrades there.",
     )
     RETRIEVE_TIMEOUT_SECONDS: float = Field(
         default=10.0, description="Deadline of ms-retriever Retrieve (embed, search and rerank)."
@@ -49,7 +65,8 @@ class Settings(BaseSettings):
     # Retrieval (ms-retriever does the search; these are this service's asks)
     RETRIEVE_TOP_N: int = Field(default=8, description="Passages given to the answer model for one query.")
     SPECULATIVE_SEARCH: bool = Field(
-        default=True, description="Search knowledge questions while ms-routing decides; discarded unless SEARCH."
+        default=True,
+        description="Split mode: search knowledge questions while ms-routing decides; discarded unless SEARCH.",
     )
 
     # Handoff

@@ -37,7 +37,9 @@ class ValidatorServicer(pb2_grpc.ValidatorServiceServicer):  # type: ignore[misc
         self._state = state
 
     @map_errors
-    async def CheckSentence(self, request: pb2.CheckSentenceRequest, context: Any) -> pb2.CheckSentenceResponse:  # noqa: N802
+    async def CheckSentence(  # noqa: N802
+        self, request: pb2.CheckSentenceRequest, context: Any
+    ) -> pb2.CheckSentenceResponse:
         result = await get_check_sentence_use_case(self._state).execute(
             CheckSentenceRequest(sentence=request.sentence, passages=_passages(request.passages))
         )
@@ -57,7 +59,9 @@ class ValidatorServicer(pb2_grpc.ValidatorServiceServicer):  # type: ignore[misc
         )
 
     @map_errors
-    async def SubmitFeedback(self, request: pb2.SubmitFeedbackRequest, context: Any) -> pb2.SubmitFeedbackResponse:  # noqa: N802
+    async def SubmitFeedback(  # noqa: N802
+        self, request: pb2.SubmitFeedbackRequest, context: Any
+    ) -> pb2.SubmitFeedbackResponse:
         rating = RATINGS.get(request.rating)
         if rating is None:
             raise InvalidInputError("Rating must be RATING_UP or RATING_DOWN.")

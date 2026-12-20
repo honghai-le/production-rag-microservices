@@ -9,6 +9,7 @@ COPY protos/ /protos/
 RUN mkdir /generated && python -m grpc_tools.protoc -I /protos \
       --python_out=/generated --grpc_python_out=/generated --pyi_out=/generated \
       /protos/rag/guardrail/v1/guardrail.proto \
+      /protos/rag/orchestrator/v1/orchestrator.proto \
       /protos/rag/query_translator/v1/query_translator.proto \
       /protos/rag/retriever/v1/retriever.proto \
       /protos/rag/routing/v1/routing.proto \

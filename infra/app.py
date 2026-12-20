@@ -23,11 +23,13 @@ from rag_infra.stacks import (
     GuardrailStack,
     IngestionStack,
     OcrStack,
+    OrchestratorStack,
     ParserStack,
     PlatformStack,
     QueryTranslatorStack,
     RetrieverStack,
     RoutingStack,
+    SiteInteractionStack,
     ValidatorStack,
 )
 
@@ -66,9 +68,15 @@ ingestion.add_stack_dependency(guardrail)
 # Serving: the gRPC services, then the chatbot that calls them by Service Connect name.
 QueryTranslatorStack(app, "rag-query-translator", platform=platform, **stack_props("query-translator"))
 RoutingStack(app, "rag-routing", platform=platform, **stack_props("routing"))
+# ms-chatbot calls this one instead of the two above when the context value planner_mode is
+# orchestrator. All three stay deployed, so switching modes changes one value.
+OrchestratorStack(app, "rag-orchestrator", platform=platform, **stack_props("orchestrator"))
 RetrieverStack(app, "rag-retriever", platform=platform, embedder=embedder.function, **stack_props("retriever"))
 ValidatorStack(app, "rag-validator", platform=platform, **stack_props("validator"))
 ChatbotStack(app, "rag-chatbot", platform=platform, **stack_props("chatbot"))
+
+# Tools for agents: the browser MCP server (ms-retriever's MCP endpoint is in rag-retriever).
+SiteInteractionStack(app, "rag-site-interaction", platform=platform, **stack_props("site-interaction"))
 
 for key in config.missing:
     cdk.Annotations.of(platform).add_warning_v2(

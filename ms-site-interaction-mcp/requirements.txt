@@ -1,0 +1,11 @@
+# FastMCP server (MCP over streamable HTTP, OAuth resource server, middleware); brings mcp and Starlette.
+fastmcp==4.2.10
+uvicorn==0.58.0
+pydantic-settings==2.16.4
+pyyaml==6.0.3
+boto3==1.45.5
+# Drives the browser over CDP. The deployed image needs only this package, no browser: the browser
+# runs in AgentCore. The local backend also needs Chromium (playwright install chromium).
+playwright==1.66.1
+# AgentCore Browser sessions: start, sign the CDP WebSocket URL, stop.
+bedrock-agentcore==1.30.0

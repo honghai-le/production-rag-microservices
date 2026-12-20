@@ -7,6 +7,7 @@ gRPC contracts between the services. Users never call these: they reach `ms-chat
 | [`rag/guardrail/v1`](rag/guardrail/v1/guardrail.proto) | ms-guardrail | ms-chatbot (Service Connect), ms-ingestion Lambdas (internal load balancer) |
 | [`rag/query_translator/v1`](rag/query_translator/v1/query_translator.proto) | ms-query-translator | ms-chatbot |
 | [`rag/routing/v1`](rag/routing/v1/routing.proto) | ms-routing | ms-chatbot |
+| [`rag/orchestrator/v1`](rag/orchestrator/v1/orchestrator.proto) | ms-orchestrator | ms-chatbot, when `PLANNER_MODE=orchestrator`. It reuses messages of `rag.routing.v1` and `rag.query_translator.v1` |
 | [`rag/retriever/v1`](rag/retriever/v1/retriever.proto) | ms-retriever | ms-chatbot (agents use its MCP presenter instead) |
 | [`rag/validator/v1`](rag/validator/v1/validator.proto) | ms-validator | ms-chatbot |
 
@@ -36,6 +37,8 @@ python -m grpc_tools.protoc -I ../protos \
   --python_out=generated --grpc_python_out=generated --pyi_out=generated \
   ../protos/rag/guardrail/v1/guardrail.proto
 ```
+
+A proto that imports others is generated together with them: `rag/orchestrator/v1` needs `rag/routing/v1` and `rag/query_translator/v1` on the same command.
 
 The code imports it as `from rag.guardrail.v1 import guardrail_pb2, guardrail_pb2_grpc` (`generated/` is on `PYTHONPATH`).
 
