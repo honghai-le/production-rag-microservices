@@ -1,7 +1,8 @@
 """A gRPC server on port 50051, published on ECS Service Connect as <discovery_name>:50051.
 
-Only ms-chatbot's security group may connect. The Service Connect proxy speaks HTTP/2 and balances
-per request, so long-lived channels still spread over every task.
+ms-chatbot's security group may connect; a stack adds other callers on .security_group (rag-retriever
+lets ms-orchestrator in). The Service Connect proxy speaks HTTP/2 and balances per request, so long-lived
+channels still spread over every task.
 """
 
 from __future__ import annotations

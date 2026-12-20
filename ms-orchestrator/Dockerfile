@@ -10,7 +10,8 @@ RUN mkdir /generated && python -m grpc_tools.protoc -I /protos \
       --python_out=/generated --grpc_python_out=/generated --pyi_out=/generated \
       /protos/rag/routing/v1/routing.proto \
       /protos/rag/query_translator/v1/query_translator.proto \
-      /protos/rag/orchestrator/v1/orchestrator.proto
+      /protos/rag/orchestrator/v1/orchestrator.proto \
+      /protos/rag/retriever/v1/retriever.proto
 
 FROM public.ecr.aws/docker/library/python:3.13-slim
 

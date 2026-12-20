@@ -70,8 +70,16 @@ QueryTranslatorStack(app, "rag-query-translator", platform=platform, **stack_pro
 RoutingStack(app, "rag-routing", platform=platform, **stack_props("routing"))
 # ms-chatbot calls this one instead of the two above when the context value planner_mode is
 # orchestrator. All three stay deployed, so switching modes changes one value.
-OrchestratorStack(app, "rag-orchestrator", platform=platform, **stack_props("orchestrator"))
-RetrieverStack(app, "rag-retriever", platform=platform, embedder=embedder.function, **stack_props("retriever"))
+orchestrator = OrchestratorStack(app, "rag-orchestrator", platform=platform, **stack_props("orchestrator"))
+RetrieverStack(
+    app,
+    "rag-retriever",
+    platform=platform,
+    embedder=embedder.function,
+    # The orchestrator's agent checks coverage before it plans (rag-retriever then deploys after it).
+    callers={"ms-orchestrator": orchestrator.security_group},
+    **stack_props("retriever"),
+)
 ValidatorStack(app, "rag-validator", platform=platform, **stack_props("validator"))
 ChatbotStack(app, "rag-chatbot", platform=platform, **stack_props("chatbot"))
 

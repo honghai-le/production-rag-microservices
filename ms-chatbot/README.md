@@ -107,7 +107,7 @@ All settings come from environment variables ([`src/configs/settings.py`](src/co
 | `GUARDRAIL_TARGET`, `QUERY_TRANSLATOR_TARGET`, `ROUTING_TARGET`, `ORCHESTRATOR_TARGET`, `RETRIEVER_TARGET`, `VALIDATOR_TARGET` | `guardrail:50051`, ... | gRPC addresses (Service Connect names) |
 | `GRPC_TIMEOUT_SECONDS` | `5` | Deadline of each internal gRPC call |
 | `ROUTING_TIMEOUT_SECONDS` | `12` | Deadline of `Route`, above ms-routing's reasoning timeout |
-| `ORCHESTRATOR_TIMEOUT_SECONDS` | `15` | Deadline of `PlanTurn`, above ms-orchestrator's model timeout |
+| `ORCHESTRATOR_TIMEOUT_SECONDS` | `30` | Deadline of `PlanTurn`, above ms-orchestrator's own deadline (25 s for its agent loop) |
 | `RETRIEVE_TIMEOUT_SECONDS` | `10` | Deadline of `Retrieve` and `GetFaqAnswer` |
 | `CHECK_ANSWER_TIMEOUT_SECONDS` | `30` | Deadline of `CheckAnswer` (it calls a judge model) |
 | `GRPC_MAX_MESSAGE_BYTES` | 4 MiB | Largest gRPC message |

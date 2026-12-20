@@ -5,9 +5,11 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 
 from src.applications.dtos import PlanTurnRequest, PlanTurnResponse
-from src.applications.errors import ConfigUnavailableError, InvalidInputError, PlannerError
+from src.applications.errors import ApplicationError, ConfigUnavailableError, InvalidInputError, PlannerError
 from src.applications.ports import (
     FaqSourcePort,
+    FeatureFlagSourcePort,
+    KnowledgeProbePort,
     PlannerPort,
     PlanningRequest,
     PlanningResult,
@@ -21,6 +23,7 @@ from src.domains import (
     FaqCatalog,
     FaqEntry,
     PlannedPart,
+    PlannerStrategy,
     Policy,
     Proposal,
     Query,
@@ -31,10 +34,14 @@ from src.domains import (
     decide_part,
     merge_turn,
     normalize,
+    planner_strategy,
     unavailable,
     whole_message,
+    with_probe_reason,
 )
-from src.domains.prompts import PROMPT_VERSION, build_system_prompt, render_user_content
+from src.domains.prompts import build_system_prompt, prompt_version, render_user_content
+
+from .turn_tools import TurnTools
 
 logger = logging.getLogger(__name__)
 
@@ -44,28 +51,41 @@ MAX_MESSAGE_CHARS = 8000
 class PlanTurnUseCase:
     """One complex message in; its simple questions, a decision for each, and one for the turn out.
 
-    One model call splits, labels and proposes. Code checks every value it returns, and the policy's
-    rules decide: they run before the call on the whole message, and after it on every part, where
-    they can only make a decision stricter. When the model fails, the turn goes to a person.
+    The planner splits, labels and proposes: in one model call (single strategy), or in a short loop
+    where the model may first check the knowledge base (agent strategy, with a knowledge probe). The
+    strategy is picked on every turn: by the feature flag when there is one, otherwise the default.
+    Code checks every value the planner returns, and the policy's rules decide: they run before the
+    model on the whole message, and after it on every part, where they can only make a decision
+    stricter. When the model fails, the turn goes to a person.
     """
 
     def __init__(
         self,
-        planner: PlannerPort,
+        planners: Mapping[PlannerStrategy, PlannerPort],
         policy_source: PolicySourcePort,
         scope_source: ScopeSourcePort,
         faq_source: FaqSourcePort,
         *,
+        default_strategy: PlannerStrategy,
         max_questions: int,
         history_turns: int,
+        flag_source: FeatureFlagSourcePort | None = None,
+        knowledge_probe: KnowledgeProbePort | None = None,
+        max_lookups: int = 0,
         today: Callable[[], date] = date.today,
     ) -> None:
-        self._planner = planner
+        if default_strategy not in planners:
+            raise ValueError(f"No planner for the default strategy {default_strategy}.")
+        self._planners = dict(planners)
+        self._default_strategy = default_strategy
+        self._flag_source = flag_source
         self._policy_source = policy_source
         self._scope_source = scope_source
         self._faq_source = faq_source
         self._max_questions = max_questions
         self._history_turns = history_turns
+        self._knowledge_probe = knowledge_probe
+        self._max_lookups = max_lookups
         self._today = today
 
     async def execute(self, request: PlanTurnRequest) -> PlanTurnResponse:
@@ -85,7 +105,11 @@ class PlanTurnUseCase:
             return self._response(request, policy, scope, faq, parts, message=message)
 
         faq_entries = faq.prompt_entries(self._today())
-        result = await self._plan(request, scope, policy, faq_entries, message)
+        strategy = await self._strategy(request.interaction_id)
+        planner = self._planners[strategy]
+        # Lookups need a planner that uses tools and a probe to answer them; the prompt says which.
+        lookup_rounds = planner.lookup_rounds if self._knowledge_probe is not None and self._max_lookups > 0 else 0
+        result = await self._plan(request, planner, lookup_rounds, scope, policy, faq_entries, message)
         parts = self._parts(request, result, policy, scope, faq_entries, message) if result else ()
         degraded = not parts
         if degraded:  # fail closed: a person, never a guessed plan
@@ -98,25 +122,55 @@ class PlanTurnUseCase:
             faq,
             parts,
             message=message,
-            model_id=self._planner.model_id,
-            prompt_version=PROMPT_VERSION,
+            model_id=planner.model_id,
+            prompt_version=prompt_version(lookup_rounds),
             degraded=degraded,
         )
+
+    async def _strategy(self, interaction_id: str) -> PlannerStrategy:
+        """The feature flag's strategy, or the default when there is no flag, it is not set or it fails."""
+        if self._flag_source is None:
+            return self._default_strategy
+        try:
+            flags = await self._flag_source.current()
+        except ApplicationError:
+            logger.warning(
+                "Feature flags unavailable, planning with %s: interaction_id=%s",
+                self._default_strategy,
+                interaction_id,
+                exc_info=True,
+            )
+            return self._default_strategy
+        strategy = planner_strategy(flags, default=self._default_strategy)
+        return strategy if strategy in self._planners else self._default_strategy
 
     async def _plan(
         self,
         request: PlanTurnRequest,
+        planner: PlannerPort,
+        lookup_rounds: int,
         scope: Scope,
         policy: Policy,
         faq_entries: Mapping[str, FaqEntry],
         message: str,
     ) -> PlanningResult | None:
+        tools = None
+        if self._knowledge_probe is not None and lookup_rounds:
+            tools = TurnTools(
+                self._knowledge_probe,
+                user=request.user,
+                interaction_id=request.interaction_id,
+                # One lookup may carry the queries of every question of the turn.
+                max_queries_per_lookup=self._max_questions * policy.max_search_queries,
+                max_lookups=self._max_lookups,
+            )
         planning_request = PlanningRequest(
             system_prompt=build_system_prompt(
                 scope,
                 faq_entries,
                 max_questions=self._max_questions,
                 max_search_queries=policy.max_search_queries,
+                lookup_rounds=lookup_rounds,
             ),
             user_content=render_user_content(
                 message=message,
@@ -124,14 +178,22 @@ class PlanTurnUseCase:
                 state=request.state,
                 has_attachments=request.has_attachments,
             ),
+            tools=tools,
         )
         try:
-            result = await self._planner.plan(planning_request)
+            result = await planner.plan(planning_request)
         except PlannerError:
             logger.warning("Planning failed, handing off: interaction_id=%s", request.interaction_id, exc_info=True)
             return None
         # The summary may quote the masked message; it goes to the logs only, never to the caller.
-        logger.info("orchestrator.reasoning interaction_id=%s summary=%r", request.interaction_id, result.summary)
+        logger.info(
+            "orchestrator.reasoning interaction_id=%s model_id=%s model_calls=%d lookups=%s summary=%r",
+            request.interaction_id,
+            planner.model_id,
+            result.model_calls,
+            ",".join(f"{probe.coverage}" for probe in result.probes) or "-",
+            result.summary,
+        )
         return result
 
     def _parts(
@@ -167,7 +229,7 @@ class PlanTurnUseCase:
             decision = decide_part(
                 question, proposal, policy=policy, scope=scope, state=request.state, message=message
             )
-            parts.append(PlannedPart(question, decision))
+            parts.append(PlannedPart(question, with_probe_reason(decision, result.probes)))
         return tuple(parts)
 
     @staticmethod

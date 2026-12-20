@@ -51,8 +51,11 @@ class Settings(BaseSettings):
         description="Deadline of ms-routing Route. Above its reasoning timeout, so a slow model degrades there.",
     )
     ORCHESTRATOR_TIMEOUT_SECONDS: float = Field(
-        default=15.0,
-        description="Deadline of ms-orchestrator PlanTurn. Above its model timeout, so a slow model degrades there.",
+        default=30.0,
+        description=(
+            "Deadline of ms-orchestrator PlanTurn. Above its own deadline (AGENT_DEADLINE_SECONDS, 25 s with the "
+            "agent strategy), so a slow plan degrades there."
+        ),
     )
     RETRIEVE_TIMEOUT_SECONDS: float = Field(
         default=10.0, description="Deadline of ms-retriever Retrieve (embed, search and rerank)."

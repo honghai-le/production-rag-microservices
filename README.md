@@ -22,7 +22,7 @@ Each `ms-*` directory is a self-contained service with its own code, tests, imag
 | [`ms-embedder`](ms-embedder) | Embeds text and images into one vector space | Cohere Embed v4 on Bedrock | Both | Lambda | AWS Lambda |
 | [`ms-query-translator`](ms-query-translator) | Rewrites a complex message into simple, standalone queries, each with a label, a topic and the FAQ entry that answers it, if any | Claude Haiku 5.5 on Bedrock, one strict tool | Serving | gRPC | ECS Fargate |
 | [`ms-routing`](ms-routing) | Decides the action for each query (search, FAQ answer, clarify, chitchat, refuse, handoff) and returns it as labels | Rules in code, then Claude Haiku 5.5 for the queries they flag | Serving | gRPC | ECS Fargate |
-| [`ms-orchestrator`](ms-orchestrator) | Translation and routing in one call: a complex message in, the simple questions and an action for each out, by the same policy as ms-routing | Claude Haiku 5.5 on Bedrock, one strict tool, then the policy's rules in code | Serving | gRPC | ECS Fargate |
+| [`ms-orchestrator`](ms-orchestrator) | Translation and routing in one step: a complex message in, the simple questions and an action for each out, by the same policy as ms-routing | Claude Sonnet 5.5 on Bedrock in a short tool loop that can check coverage in ms-retriever (or one Claude Haiku 5.5 call), then the policy's rules in code | Serving | gRPC | ECS Fargate |
 | [`ms-retriever`](ms-retriever) | Finds the evidence: hybrid search inside the user's access filters, rerank, coverage per query; serves the approved FAQ answers | OpenSearch, Cohere Rerank on Bedrock | Serving | gRPC, MCP | ECS Fargate |
 | [`ms-validator`](ms-validator) | Measures and enforces quality: citation and support checks online, metrics and golden-set evaluation offline | Claude as judge, retrieval metrics | Serving + CI | gRPC, CLI | ECS Fargate + CI job |
 | [`ms-site-interaction-mcp`](ms-site-interaction-mcp) | Browser tools for agents (open, read, click, type, fill forms) on a fixed list of websites, with approval for sensitive steps | FastMCP, Playwright, Amazon Bedrock AgentCore Browser | Agent tools | MCP | ECS Fargate + AgentCore Browser |
@@ -95,6 +95,10 @@ sequenceDiagram
         RT-->>CB: an action per query, a handoff for the turn
     else orchestrator mode
         CB->>OR: gRPC PlanTurn (masked message, recent turns, conversation state)
+        opt agent strategy: the model checks coverage before it decides
+            OR->>RE: gRPC Retrieve (draft search queries, user context, small top_n)
+            RE-->>OR: coverage per query, document titles
+        end
         OR-->>CB: simple questions, an action per question, a handoff for the turn
     end
     alt action is search
@@ -124,7 +128,7 @@ sequenceDiagram
 1. **Guard the input.** `ms-guardrail` checks the raw message for prompt injection, jailbreak and denied topics before anything else reads it, then replaces personal data with reversible placeholder tokens. Every later step (models, caches, logs) works on the masked text only.
 2. **Translate the query.** `ms-query-translator` turns the message (with recent turns) into standalone simple queries. Each gets a label, a topic from the assistant's scope, and the id of the approved FAQ entry that answers it, if there is one.
 3. **Route.** `ms-routing` decides an action for each query. Rules in code settle most queries. Claude Haiku 5.5 with adaptive thinking looks at the ones the rules flag, and code checks its proposal before it is used. If routing is down or too slow, ms-chatbot hands the turn to a person instead of guessing.
-   - **Or plan in one call.** With `PLANNER_MODE=orchestrator`, `ms-orchestrator` does steps 2 and 3 in one Claude Haiku 5.5 call. It splits the message and decides each question by the same policy, so the rest of the turn runs the same way. It has no speculative search, and when it fails the turn goes to a person. [Its README](ms-orchestrator) compares the two paths.
+   - **Or plan in one step.** With `PLANNER_MODE=orchestrator`, `ms-orchestrator` does steps 2 and 3 together. By default Claude Sonnet 5.5 runs a short tool loop: it can check whether the knowledge base covers its search queries for this user before it decides, so a search with nothing to find becomes a reworded search or a clarifying question. It splits the message and decides each question by the same policy, so the rest of the turn runs the same way. It has no speculative search, and when it fails the turn goes to a person. An AppConfig feature flag switches it to one Claude Haiku 5.5 call per turn, without a deploy. [Its README](ms-orchestrator) compares the paths and its two strategies.
 4. **Retrieve.** On `search`, `ms-retriever` embeds the queries with `ms-embedder`, runs hybrid search (BM25 + vector) inside the user's access and validity filters, reranks, and reports for each query whether the evidence is enough. ms-chatbot starts that search while routing runs, and keeps it only if routing asks for the same queries. On `answer_faq`, the approved answer is sent word for word.
 5. **Generate and check.** Claude answers only from those passages and cites each claim. It is told which queries found no evidence, so it says so instead of guessing. Each sentence passes the output guardrail and the validator's citation check before it is sent. At the end, a support check over the whole answer marks it verified, or withdraws it.
 6. **Hand off.** When a person is needed, ms-chatbot opens one case for the turn: it publishes `HandoffRequested` on EventBridge, and the case system picks it up.
@@ -248,8 +252,10 @@ One clear strategy per content type, all deterministic:
 ### ms-orchestrator
 
 - One complex message in; the simple questions it holds, an action for each and one handoff for the turn out. The answer has the shape of ms-routing's, so ms-chatbot runs the turn the same way.
-- Claude Haiku 5.5 with adaptive thinking and one strict tool splits and labels the message. Then ms-routing's rules run on every question: an emergency stop or a mandatory handoff is final, and the model's proposals pass the same checks as ms-routing's tier 2.
-- When the model fails or times out, nothing is guessed: the whole turn is handed off, marked degraded.
+- Claude Sonnet 5.5 with adaptive thinking splits and labels the message in a bounded loop: at most three model calls, with a lookup tool that returns coverage verdicts and document titles from ms-retriever (never passages) and a strict tool for the plan. Both strategies stay in the image: the single strategy is one Claude Haiku 5.5 call that plans from the prompt alone. The feature flag `orchestrator_agent_planner` (AppConfig profile `feature-flags`) picks the strategy on every turn when deployed, with no new image or restart; locally, `PLANNER_STRATEGY` picks it.
+- What the agent strategy fixes: the single planner can't know whether the knowledge base covers a question for this user, so a search with nothing to find surfaces only after the turn. The agent checks first, and can reword, clarify or hand off instead.
+- Then ms-routing's rules run on every question: an emergency stop or a mandatory handoff is final, and the model's proposals pass the same checks as ms-routing's tier 2. Coverage is recorded on each search decision as a reason code.
+- When the model fails, refuses after the fallback model, or runs out of time, nothing is guessed: the whole turn is handed off, marked degraded.
 - Picked in ms-chatbot with `PLANNER_MODE`. Both paths stay deployed, so they can be compared on the golden set.
 
 ### ms-retriever
@@ -292,7 +298,7 @@ One clear strategy per content type, all deterministic:
 | Workflows, events and queues | AWS Step Functions, Amazon EventBridge, Amazon SQS (review queue) |
 | Service-to-service calls | gRPC over ECS Service Connect (internal ALB for Lambda callers), Lambda invoke, MCP for agents |
 | Browser for agents | Amazon Bedrock AgentCore Browser (custom browser in VPC mode), Route 53 Resolver DNS Firewall, DynamoDB sessions |
-| Models | Amazon Bedrock: Claude (answers, OCR, judge), Claude Haiku 5.5 (query translation, routing, orchestration), Cohere Embed v4, Cohere Rerank |
+| Models | Amazon Bedrock: Claude (answers, OCR, judge), Claude Haiku 5.5 (query translation, routing), Claude Sonnet 5.5 (orchestration), Cohere Embed v4, Cohere Rerank |
 | Infrastructure as code | AWS CDK v2 (Python), one stack per service ([`infra/`](infra)) |
 | Policy, prompts, feature flags | AWS AppConfig, Bedrock Prompt Management |
 | Logs, metrics, traces | Amazon CloudWatch, plus OpenTelemetry tracing with one `interaction_id` across every service |

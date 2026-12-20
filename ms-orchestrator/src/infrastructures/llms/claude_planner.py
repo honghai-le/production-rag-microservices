@@ -1,4 +1,4 @@
-"""PlannerPort adapter: Claude Haiku 5.5 on Amazon Bedrock, adaptive thinking, one static strict tool."""
+"""PlannerPort adapter for the single strategy: Claude Haiku 5.5 on Amazon Bedrock, one call, one strict tool."""
 
 from __future__ import annotations
 
@@ -75,6 +75,36 @@ PLAN_TOOL: dict[str, Any] = {
 }
 
 
+def parse_plan(tool_input: Any) -> tuple[ProposedPart, ...]:
+    """Questions of a submit_turn_plan call that match the schema.
+
+    A bad item is dropped; when none is left, the use case hands the turn off.
+    """
+    parts: list[ProposedPart] = []
+    for item in tool_input.get("questions", []) if isinstance(tool_input, dict) else []:
+        try:
+            parts.append(
+                ProposedPart(
+                    query=str(item["query"]),
+                    label=QueryLabel(item["label"]),
+                    topic=str(item["topic"]),
+                    faq_ref=str(item["faq_ref"]).strip() or None,
+                    language=str(item["language"]).strip() or None,
+                    action=Action(item["action"]),
+                    reason=str(item["reason"]),
+                    signals=tuple(
+                        ProposedSignal(SignalType(s["type"]), Strength(s["strength"]), str(s["quote"]))
+                        for s in item["signals"]
+                    ),
+                    plan=Plan(item["plan"]),
+                    search_queries=tuple(str(q) for q in item["search_queries"]),
+                )
+            )
+        except (KeyError, TypeError, ValueError):
+            logger.warning("Dropped a planned question that does not match the schema", exc_info=True)
+    return tuple(parts)
+
+
 class ClaudePlanner:
     def __init__(
         self,
@@ -96,6 +126,10 @@ class ClaudePlanner:
     @property
     def model_id(self) -> str:
         return self._model_id
+
+    @property
+    def lookup_rounds(self) -> int:
+        return 0  # one call: request.tools is never used
 
     async def plan(self, request: PlanningRequest) -> PlanningResult:
         try:
@@ -121,32 +155,5 @@ class ClaudePlanner:
         summary = "\n".join(block.thinking for block in response.content if block.type == "thinking" and block.thinking)
         for block in response.content:
             if block.type == "tool_use" and block.name == TOOL_NAME:
-                return PlanningResult(parts=self._parse(block.input), summary=summary)
+                return PlanningResult(parts=parse_plan(block.input), summary=summary)
         raise PlannerError(f"No {TOOL_NAME} call in the response.")
-
-    @staticmethod
-    def _parse(tool_input: Any) -> tuple[ProposedPart, ...]:
-        """Questions that match the schema. A bad item is dropped; when none is left, the turn is handed off."""
-        parts: list[ProposedPart] = []
-        for item in tool_input.get("questions", []) if isinstance(tool_input, dict) else []:
-            try:
-                parts.append(
-                    ProposedPart(
-                        query=str(item["query"]),
-                        label=QueryLabel(item["label"]),
-                        topic=str(item["topic"]),
-                        faq_ref=str(item["faq_ref"]).strip() or None,
-                        language=str(item["language"]).strip() or None,
-                        action=Action(item["action"]),
-                        reason=str(item["reason"]),
-                        signals=tuple(
-                            ProposedSignal(SignalType(s["type"]), Strength(s["strength"]), str(s["quote"]))
-                            for s in item["signals"]
-                        ),
-                        plan=Plan(item["plan"]),
-                        search_queries=tuple(str(q) for q in item["search_queries"]),
-                    )
-                )
-            except (KeyError, TypeError, ValueError):
-                logger.warning("Dropped a planned question that does not match the schema", exc_info=True)
-        return tuple(parts)

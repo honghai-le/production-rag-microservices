@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from typing import Any
 
 from aws_cdk import CfnOutput, Duration, Stack
@@ -19,7 +20,7 @@ from aws_cdk import aws_lambda as lambda_
 from constructs import Construct
 
 from rag_infra.assets import service_image
-from rag_infra.components import FargateApp, GrpcService, foundation_model
+from rag_infra.components import GRPC_PORT, FargateApp, GrpcService, foundation_model
 from rag_infra.config import DeployConfig
 from rag_infra.stacks.platform import PlatformStack
 
@@ -36,8 +37,10 @@ class RetrieverStack(Stack):
         platform: PlatformStack,
         embedder: lambda_.IFunction,
         config: DeployConfig,
+        callers: Mapping[str, ec2.ISecurityGroup] | None = None,
         **kwargs: Any,
     ) -> None:
+        """callers: services besides ms-chatbot that call the gRPC port, by name (ms-orchestrator's lookups)."""
         super().__init__(scope, construct_id, **kwargs)
         environment = {
             "EMBEDDER_FUNCTION_NAME": embedder.function_name,
@@ -57,6 +60,8 @@ class RetrieverStack(Stack):
             memory_mib=1024,
             environment=environment,
         )
+        for name, security_group in (callers or {}).items():
+            grpc.security_group.add_ingress_rule(security_group, ec2.Port.tcp(GRPC_PORT), f"gRPC from {name}")
         mcp = self._mcp(platform, config, environment)
         for role in (grpc.task_role, mcp.task_role):
             embedder.grant_invoke(role)
