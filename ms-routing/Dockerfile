@@ -27,9 +27,8 @@ RUN pip install --no-cache-dir --timeout=200 -r requirements.txt
 COPY --from=protos /generated/ ./generated/
 COPY ms-routing/server.py ./server.py
 COPY ms-routing/src/ ./src/
-# Bundled policy: used when POLICY_SOURCE=file, and the reviewed source of the AppConfig profile.
-COPY ms-routing/policy/ ./policy/
-# Scope shared with the other services (SCOPE_FILE).
+# Policy and scope shared with the other services (POLICY_FILE, SCOPE_FILE). The bundled policy is
+# used when POLICY_SOURCE=file, and is the reviewed source of the AppConfig profile.
 COPY config/ ./config/
 RUN chown -R app:app /app
 

@@ -25,6 +25,8 @@ def get_chat_use_case(request: Request) -> ChatUseCase:
         routing_timeout_seconds=settings.ROUTING_TIMEOUT_SECONDS,
         speculative_search=settings.SPECULATIVE_SEARCH,
         default_queue=settings.DEFAULT_HANDOFF_QUEUE,
+        orchestrator=state.orchestrator,
+        orchestrator_timeout_seconds=settings.ORCHESTRATOR_TIMEOUT_SECONDS,
     )
 
 

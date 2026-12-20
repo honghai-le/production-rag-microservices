@@ -1,0 +1,49 @@
+# Websites the browser tools of ms-site-interaction-mcp may open, and what an agent may do there.
+#
+# Enforced twice: in code (every navigation, every redirect and every action is checked against
+# this file) and in the network (the browser's VPC egress allows only these domains). A domain that
+# is not listed cannot be opened. Change it only through a pull request, like the other files here.
+#
+# Rules for an entry:
+# - domain: a host name. It also covers its subdomains when include_subdomains is true.
+# - access: read_only (open and read pages, follow links, switch tabs on a page) or interactive (also
+#   press buttons, type, select and submit forms).
+# - Most specific domain wins: docs.example.com can be interactive while example.com is read_only.
+version: "2026-12-20.1"
+
+sites:
+  - domain: example.com
+    include_subdomains: true
+    access: read_only
+  - domain: status.example.com
+    include_subdomains: false
+    access: read_only
+  - domain: support.example.com
+    include_subdomains: false
+    access: interactive
+
+# Actions that never run without a person. Matched, as whole words, against the accessible name of
+# the element being clicked or submitted. confirm: the user must approve the step in their client
+# first; a client that cannot ask the user gets a refusal. refuse: never done by an agent.
+sensitive_actions:
+  purchase:
+    mode: confirm
+    phrases: ["buy", "buy now", "place order", "pay", "pay now", "checkout", "purchase", "subscribe", "upgrade"]
+  send_message:
+    mode: confirm
+    phrases: ["send", "post", "publish", "reply", "submit request", "submit ticket"]
+  account_change:
+    mode: refuse
+    phrases: ["delete account", "close account", "change password", "change email", "remove payment method"]
+  accept_terms:
+    mode: confirm
+    phrases: ["i agree", "accept", "accept all", "agree and continue", "i accept"]
+
+# Fields an agent never types into: credentials and payment data stay out of the model's context.
+# Matched against the field's accessible name.
+protected_fields: ["password", "passcode", "one-time code", "verification code", "card number", "cvv", "cvc",
+                   "security code", "social security", "iban", "routing number"]
+
+# Hosts that listed sites load scripts, styles, fonts and images from. Never opened as pages: they
+# only join the network allowlist of the browser (infra reads this file to build it).
+asset_domains: []

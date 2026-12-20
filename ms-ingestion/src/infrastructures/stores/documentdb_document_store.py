@@ -92,7 +92,8 @@ class DocumentDbDocumentStore:
 
     def list_versions(self, document_id: str) -> list[DocumentVersion]:
         with _store_errors("find"):
-            return [_version(d) for d in self._versions.find({"document_id": document_id}).sort("created_at", ASCENDING)]
+            found = self._versions.find({"document_id": document_id}).sort("created_at", ASCENDING)
+            return [_version(d) for d in found]
 
     def live_version(self, document_id: str) -> DocumentVersion | None:
         with _store_errors("find"):

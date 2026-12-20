@@ -232,3 +232,7 @@ generated/
 # repository is public.
 cdk.out/
 cdk.context.json
+
+# Local research notes and reports (deep research). Never commit them.
+research_notes/
+reports/

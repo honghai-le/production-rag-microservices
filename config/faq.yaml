@@ -1,11 +1,13 @@
 # Approved fixed answers (FAQ): reviewed text, sent word for word, no model writes it.
 #
-# Lives in the repository for now. It moves to a database later: ms-query-translator and
-# ms-retriever read it through a FaqSource / FaqStore port, so only their adapters change.
+# Lives in the repository for now. It moves to a database later: ms-query-translator,
+# ms-orchestrator and ms-retriever read it through a FaqSource / FaqStore port, so only their
+# adapters change.
 #
 # Who reads what:
-# - ms-query-translator puts the questions (never the answers) in its prompt, under short ids
-#   F001, F002, ... in file order, and returns the entry's UUID when one answers a whole query.
+# - ms-query-translator and ms-orchestrator put the questions (never the answers) in their prompt,
+#   under short ids F001, F002, ... in file order, and return the entry's UUID when one answers a
+#   whole question.
 # - ms-retriever serves the answer by UUID, only to a user in one of the audiences and only
 #   until valid_until. A miss makes ms-chatbot search the knowledge base instead.
 #

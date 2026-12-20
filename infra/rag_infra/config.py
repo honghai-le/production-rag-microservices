@@ -15,10 +15,19 @@ PLACEHOLDER = "replace-me"
 ENVIRONMENTS = {"dev": "development", "stg": "staging", "prod": "production"}
 
 
+PLANNER_MODES = ("split", "orchestrator")
+
+
+def planner_mode(mode: str) -> str:
+    if mode not in PLANNER_MODES:
+        raise ValueError(f"planner_mode must be one of {PLANNER_MODES}, not {mode!r}")
+    return mode
+
+
 @dataclass(frozen=True)
 class DeployConfig:
     stage: str
-    # One ACM certificate for the HTTPS listeners (chat, ingestion's ScanContent path, MCP).
+    # One ACM certificate for the HTTPS listeners (chat, ingestion's ScanContent path, both MCP servers).
     certificate_arn: str
     web_app_origin: str  # CORS of ms-chatbot
     admin_ui_origin: str  # CORS of the ingestion API and the landing bucket
@@ -38,6 +47,12 @@ class DeployConfig:
     mcp_issuer_url: str
     mcp_jwks_url: str
     mcp_audience: str
+    # How ms-chatbot plans a turn: split (translator, then routing) or orchestrator (one call).
+    planner_mode: str
+    # ms-site-interaction-mcp's endpoint; it shares the MCP authorization server above.
+    browser_mcp_domain: str
+    browser_mcp_internet_facing: bool
+    browser_mcp_audience: str
     missing: tuple[str, ...] = field(default=())
 
     @property
@@ -86,5 +101,9 @@ class DeployConfig:
             mcp_issuer_url=value("mcp_issuer_url"),
             mcp_jwks_url=value("mcp_jwks_url"),
             mcp_audience=value("mcp_audience", "rag-knowledge-mcp"),
+            planner_mode=planner_mode(value("planner_mode", "split")),
+            browser_mcp_domain=value("browser_mcp_domain"),
+            browser_mcp_internet_facing=value("browser_mcp_internet_facing", "false").lower() == "true",
+            browser_mcp_audience=value("browser_mcp_audience", "site-interaction-mcp"),
             missing=tuple(missing),
         )

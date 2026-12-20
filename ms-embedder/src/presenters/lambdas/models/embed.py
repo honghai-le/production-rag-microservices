@@ -21,7 +21,10 @@ class EmbedChunksEventBody(BaseModel):
     output: ObjectLocationBody = Field(..., description="Where the vectors JSONL is written.")
 
 
-class EmbedEventBody(RootModel[Annotated[EmbedQueriesEventBody | EmbedChunksEventBody, Field(discriminator="input_type")]]):
+EmbedEvent = Annotated[EmbedQueriesEventBody | EmbedChunksEventBody, Field(discriminator="input_type")]
+
+
+class EmbedEventBody(RootModel[EmbedEvent]):
     """Either shape; input_type picks the one to validate against."""
 
 

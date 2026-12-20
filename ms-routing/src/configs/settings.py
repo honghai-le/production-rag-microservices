@@ -32,7 +32,7 @@ class Settings(BaseSettings):
         default="file",
         description="Where the routing policy comes from: the bundled YAML file or AWS AppConfig.",
     )
-    POLICY_FILE: str = Field(default="policy/policy.yaml", description="Policy file when POLICY_SOURCE=file.")
+    POLICY_FILE: str = Field(default="config/policy.yaml", description="Policy file when POLICY_SOURCE=file.")
     SCOPE_SOURCE: Literal["file", "appconfig"] = Field(
         default="file",
         description="Where the assistant scope comes from: the bundled config/scope.yaml or AWS AppConfig.",

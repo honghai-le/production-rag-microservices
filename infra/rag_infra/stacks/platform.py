@@ -2,9 +2,10 @@
 
 The network, the ECS cluster and its Service Connect namespace, the security groups other stacks
 open ports to, the document buckets the ingestion Lambdas pass between them, the case event bus and
-the AppConfig profiles that ms-routing and ms-query-translator read. Also the public load
-balancer: a service stack adds a target group and a listener rule to it. Keeping the load balancer
-next to the security groups it opens ports to keeps those rules in one stack.
+the AppConfig profiles that ms-routing, ms-orchestrator, ms-query-translator and
+ms-site-interaction-mcp read. Also the public load balancer: a service stack adds a target group and
+a listener rule to it. Keeping the load balancer next to the security groups it opens ports to keeps
+those rules in one stack.
 """
 
 from __future__ import annotations
@@ -120,7 +121,7 @@ class PlatformStack(Stack):
         )
 
     def _appconfig(self, config: DeployConfig) -> None:
-        """Profiles routing-policy and assistant-scope, deployed from the files the images also carry.
+        """Profiles routing-policy, assistant-scope and browser-sites, from the files the images also carry.
 
         Editing a profile in AppConfig changes behaviour without a new image; the next `cdk deploy`
         puts the file version back, so make lasting changes in the file.
@@ -142,8 +143,11 @@ class PlatformStack(Stack):
             ),
         )
         profiles = {
-            "RoutingPolicy": ("routing-policy", REPO_ROOT / "ms-routing" / "policy" / "policy.yaml"),
+            "RoutingPolicy": ("routing-policy", REPO_ROOT / "config" / "policy.yaml"),
             "AssistantScope": ("assistant-scope", REPO_ROOT / "config" / "scope.yaml"),
+            # The sites the browser MCP may open. Its DNS allowlist is built from the file at synth time,
+            # so a site added only here stays unreachable: edit the file and deploy.
+            "BrowserSites": ("browser-sites", REPO_ROOT / "config" / "sites.yaml"),
         }
         for construct_id, (name, path) in profiles.items():
             appconfig.HostedConfiguration(

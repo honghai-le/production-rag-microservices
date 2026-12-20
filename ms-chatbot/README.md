@@ -9,7 +9,7 @@ Serves the RAG system. It owns the chat API and the conversation state. It calls
 | Direction | Protocol | Why |
 |---|---|---|
 | User → ms-chatbot | **REST + SSE** over HTTPS, through the public ALB | Browsers and the web app speak it natively. One request streams the whole answer. |
-| ms-chatbot → guardrail, query-translator, routing, retriever, validator | **gRPC** through ECS Service Connect (`guardrail:50051`, ...) | Typed contracts from [`protos/`](../protos), deadlines on every call, one long-lived HTTP/2 channel per service |
+| ms-chatbot → guardrail, query-translator, routing (or orchestrator), retriever, validator | **gRPC** through ECS Service Connect (`guardrail:50051`, ...) | Typed contracts from [`protos/`](../protos), deadlines on every call, one long-lived HTTP/2 channel per service |
 | ms-chatbot → case system | **EventBridge** `HandoffRequested` event | The case system is outside this repo; one event per handoff, masked text only |
 | ms-chatbot → DocumentDB, Bedrock | AWS SDKs and drivers | |
 
@@ -60,6 +60,8 @@ Each event has an `id`, so a client that reconnects with `Last-Event-ID` misses 
 4. **ms-query-translator `Translate`** returns standalone queries, each with a label, a topic, an FAQ match (id and question, never the answer) and reasoning hints. This service numbers them `q1`, `q2`, ...
 5. **Speculative search.** For each knowledge question without an FAQ match, ms-retriever `Retrieve` starts at once with the query as written. It is used only if ms-routing then returns `SEARCH` with that same query; any other decision cancels it. The access filter applies as always.
 6. **ms-routing `Route`**, with the masked message, the recent turns and the conversation state (case open, clarifications asked, refused before). It returns an action per query and one decision for the turn. It only labels; this service does the work.
+
+   With `PLANNER_MODE=orchestrator`, steps 4 to 6 are one call: **ms-orchestrator `PlanTurn`** gets the masked message, the recent turns and the conversation state, and returns the queries (`q1`, `q2`, ...) with their decisions, in the same shape as `Route`. Nothing is searched ahead (step 5), because the queries only arrive with the decisions. Steps 7 to 11 are the same in both modes.
 7. **Hold.** If the turn says `hold_answers` (a strong complaint, incident or legal risk), answer nothing: send one `handoff` event and stop.
 8. **Each query, in order:**
 
@@ -83,12 +85,12 @@ Each event has an `id`, so a client that reconnects with `Last-Event-ID` misses 
 | What failed | Result |
 |---|---|
 | A guardrail call | The answer stops: fail closed |
-| ms-routing, or a response for other queries | The turn goes to a person (`handoff` event). A route is never guessed. |
+| ms-routing or ms-orchestrator, or a response for other queries | The turn goes to a person (`handoff` event). A route is never guessed. |
 | A speculative search | Ignored: the real search runs |
 | A cache read or write, a checkpoint | Logged; the answer goes on: fail open |
 | Anything else | An `error` event, then `done` |
 
-gRPC calls retry only `UNAVAILABLE`, at most 3 attempts, inside the call's deadline. `ROUTING_TIMEOUT_SECONDS` is longer than ms-routing's own reasoning timeout, so a slow reasoning call degrades to the rules inside ms-routing before this service gives up on it.
+gRPC calls retry only `UNAVAILABLE`, at most 3 attempts, inside the call's deadline. `ROUTING_TIMEOUT_SECONDS` is longer than ms-routing's own reasoning timeout, so a slow reasoning call degrades to the rules inside ms-routing before this service gives up on it. `ORCHESTRATOR_TIMEOUT_SECONDS` is longer than ms-orchestrator's model timeout for the same reason.
 
 ## Configuration
 
@@ -101,14 +103,16 @@ All settings come from environment variables ([`src/configs/settings.py`](src/co
 | `CORS_ALLOWED_ORIGINS` | `[]` | Web app origins (JSON list). Credentials are allowed, so never `["*"]` |
 | `SSE_PING_SECONDS` | `15` | Keep-alive interval |
 | `AWS_REGION` | `us-east-1` | Region of Bedrock, EventBridge and Secrets Manager |
-| `GUARDRAIL_TARGET`, `QUERY_TRANSLATOR_TARGET`, `ROUTING_TARGET`, `RETRIEVER_TARGET`, `VALIDATOR_TARGET` | `guardrail:50051`, ... | gRPC addresses (Service Connect names) |
+| `PLANNER_MODE` | `split` | `split`: ms-query-translator, then ms-routing. `orchestrator`: one ms-orchestrator call |
+| `GUARDRAIL_TARGET`, `QUERY_TRANSLATOR_TARGET`, `ROUTING_TARGET`, `ORCHESTRATOR_TARGET`, `RETRIEVER_TARGET`, `VALIDATOR_TARGET` | `guardrail:50051`, ... | gRPC addresses (Service Connect names) |
 | `GRPC_TIMEOUT_SECONDS` | `5` | Deadline of each internal gRPC call |
 | `ROUTING_TIMEOUT_SECONDS` | `12` | Deadline of `Route`, above ms-routing's reasoning timeout |
+| `ORCHESTRATOR_TIMEOUT_SECONDS` | `15` | Deadline of `PlanTurn`, above ms-orchestrator's model timeout |
 | `RETRIEVE_TIMEOUT_SECONDS` | `10` | Deadline of `Retrieve` and `GetFaqAnswer` |
 | `CHECK_ANSWER_TIMEOUT_SECONDS` | `30` | Deadline of `CheckAnswer` (it calls a judge model) |
 | `GRPC_MAX_MESSAGE_BYTES` | 4 MiB | Largest gRPC message |
 | `RETRIEVE_TOP_N` | `8` | Passages sent to the model for one query |
-| `SPECULATIVE_SEARCH` | `true` | Search knowledge questions while ms-routing decides |
+| `SPECULATIVE_SEARCH` | `true` | Split mode: search knowledge questions while ms-routing decides |
 | `CASE_EVENT_BUS` | | EventBridge bus of `HandoffRequested` events |
 | `DEFAULT_HANDOFF_QUEUE` | `general` | Queue when the policy set none (routing unavailable) |
 | `ANSWER_MODEL_ID` | `anthropic.claude-opus-5-5` | Bedrock model ID for answers |
@@ -132,12 +136,12 @@ src/
 ├── domains/                 queries, routing decisions, evidence, stream events, sentence splitting, prompts, replies
 ├── applications/
 │   ├── dtos/                chat, conversation, feedback
-│   ├── ports/               guardrail, query translator, router, retriever, validator, answer model,
+│   ├── ports/               guardrail, query translator, router, orchestrator, retriever, validator, answer model,
 │   │                        case intake, stores
 │   ├── use_cases/           chat (the whole flow), replay_events, cancel_chat, get_conversation, submit_feedback
 │   └── errors.py
 ├── infrastructures/
-│   ├── grpc_clients/        one channel per service; guardrail, translator, routing, retriever, validator
+│   ├── grpc_clients/        one channel per service; guardrail, translator, routing, orchestrator, retriever, validator
 │   ├── cases/               HandoffRequested events on EventBridge
 │   ├── llms/                Claude answer model (streaming)
 │   ├── stores/              DocumentDB interactions and checkpoints, conversation state, events, answer cache
@@ -162,4 +166,4 @@ docker build --platform linux/arm64 -f ms-chatbot/Dockerfile -t ms-chatbot .   #
 docker run --env-file ms-chatbot/.env.example -p 8000:8000 ms-chatbot
 ```
 
-It runs on ECS Fargate behind an internet-facing ALB. The ALB listens on HTTPS, with an idle timeout of at least 300 s for SSE. The service joins Service Connect as a client only: it calls the five gRPC services by name and serves nothing on the mesh. The stack is `rag-chatbot` in the CDK app under [`infra/`](../infra/README.md).
+It runs on ECS Fargate behind an internet-facing ALB. The ALB listens on HTTPS, with an idle timeout of at least 300 s for SSE. The service joins Service Connect as a client only: it calls the gRPC services by name (five in split mode, four in orchestrator mode) and serves nothing on the mesh. The stack is `rag-chatbot` in the CDK app under [`infra/`](../infra/README.md).
